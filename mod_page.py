@@ -109,7 +109,17 @@ class ModPage:
             self.target_changed()
 
     def target_changed(self):
-        title = self.app.instance_list.get().split(" · ", 1)[0]
+        label = self.app.instance_list.get()
+        selected = self.app.instance_versions.get(label)
+        title = label.split(" · ", 1)[0]
+        if selected and selected[1].known:
+            version = selected[1]
+            self.game.set(version.minecraft)
+            if version.loader in modrinth.LOADERS:
+                self.loader.set(version.loader)
+            self.choices()
+            self.refresh()
+            return
         if not title and self.app.in_path.get():
             title = Path(self.app.in_path.get()).name
         version = re.search(r"\b1\.\d+(?:\.\d+)?\b|\b26\.\d+(?:\.\d+)?\b", title)

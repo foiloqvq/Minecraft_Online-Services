@@ -17,6 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 import qrcode
 
 from blocklink import APP, AUTHOR, DATA, RoomShare, digest, discover, get_room, json_read, json_write, local_ips, mod_files, scan_mods, sync_mods
+from game_version import GameVersion, read_game_version
 from mod_page import ModPage
 from server import LOADERS, MinecraftServer, VERSION
 
@@ -30,7 +31,7 @@ ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 ICON = ASSETS / ("favicon.ico" if getattr(sys, "frozen", False) else "docs/favicon.ico")
 MARK = ASSETS / ("desktop-mark.png" if getattr(sys, "frozen", False) else "assets/desktop-mark.png")
 RELEASES = "https://github.com/foiloqvq/Minecraft_Online-Services/releases"
-DESKTOP_VERSION = "1.4.0"
+DESKTOP_VERSION = "1.4.2"
 
 
 def create_desktop_shortcut(executable, icon, arguments=""):
@@ -116,7 +117,7 @@ def pcl_launcher_roots():
     return list(dict.fromkeys(Path(line.strip()) for line in result.stdout.splitlines() if line.strip()))
 
 
-def find_instances(roots):
+def find_instances(roots, versions=None):
     def installed_count(directory):
         mods = directory / "mods"
         return sum(file.is_file() and file.suffix.lower() == ".jar" for file in mods.iterdir()) if mods.is_dir() else 0
@@ -146,7 +147,13 @@ def find_instances(roots):
             directory = instance if isolated else base
             mode = "版本目录" if isolated else "共用目录"
             count = installed_count(instance) if isolated else common_count
-            found[f"{instance.name} · {mode} · {count} 个 Mod · {directory}"] = directory
+            label = f"{instance.name} · {mode} · {count} 个 Mod · {directory}"
+            found[label] = directory
+            if versions is not None:
+                try:
+                    versions[label] = (instance, read_game_version(json_read(instance / (instance.name + ".json"), {})))
+                except (OSError, ValueError, TypeError, AttributeError):
+                    versions[label] = (instance, GameVersion("", "", ""))
     return found
 
 
@@ -594,6 +601,10 @@ class Desktop:
         self.instance_list.pack(fill="x")
         self.input_hint(self.instance_list, game_instance, "选择已安装版本，例如 Fabric 1.21.1")
         self.instances = []
+        self.instance_versions = {}
+        self.selected_instance_id = None
+        self.version_ready = False
+        self.version_notice = ""
         ttk.Label(game, textvariable=self.mod_status, style="Status.Card.TLabel",
                   wraplength=650).pack(anchor="w", pady=(5, 5))
         actions = ttk.Frame(game, style="Card.TFrame")
@@ -605,7 +616,7 @@ class Desktop:
         self.mod_details.pack(side="left", padx=(8, 0))
         ttk.Button(actions, text="重扫 Mod", command=self.rescan_mods).pack(side="left", padx=(8, 0))
         self.status_label(actions, self.in_progress, 340).pack(side="left", fill="both", expand=True, padx=(9, 0))
-        self.in_path.trace_add("write", lambda *_: self.schedule_mod_scan())
+        self.in_path.trace_add("write", self.join_path_changed)
         self.instance_roots = [Path(path) for path in self.settings.get("instance_roots", [])]
         self.scanning_instances = False
 
@@ -899,6 +910,8 @@ class Desktop:
         if self.join_busy:
             return
         self.room = None
+        self.version_ready = False
+        self.version_notice = ""
         self.in_mc.set("")
         self.in_progress.set("")
         self.join_busy = True
@@ -911,6 +924,7 @@ class Desktop:
         self.in_mc.set(room["address"])
         self.in_info.set(f"{room['name']}   ·   Minecraft {room['version']}   ·   {room['loader']} "
                          f"{room['loaderVersion']}   ·   {len(room['mods'])} 个 Mod")
+        self.scan_instances()
 
     def join_done(self):
         self.join_busy = False
@@ -962,11 +976,19 @@ class Desktop:
         if self.mod_poll:
             self.root.after_cancel(self.mod_poll)
             self.mod_poll = None
-        if self.in_path.get().strip():
+        if self.room and (self.scanning_instances or not self.version_ready):
+            self.mod_status.set(self.version_notice or "正在查找房间对应的 PCL 版本…")
+        elif self.in_path.get().strip():
             self.mod_status.set("正在扫描本地 Mod…")
             self.mod_poll = self.root.after(300, self.refresh_mod_scan)
         else:
             self.mod_status.set("选择游戏版本后，自动扫描已安装的 Mod。")
+
+    def join_path_changed(self, *_):
+        if self.room and not self.scanning_instances:
+            self.check_selected_version()
+        else:
+            self.schedule_mod_scan()
 
     def rescan_mods(self):
         self.scan_instances()
@@ -975,7 +997,7 @@ class Desktop:
     def refresh_mod_scan(self):
         self.mod_poll = None
         target = self.in_path.get().strip()
-        if self.join_busy or self.scanning_mods or not target:
+        if self.join_busy or self.scanning_mods or not target or (self.room and not self.version_ready):
             return
         room = self.room
         directory = selected_mods(Path(target))
@@ -983,7 +1005,7 @@ class Desktop:
 
         def complete(result=None, error=None):
             self.scanning_mods = False
-            if self.room is not room or self.in_path.get().strip() != target:
+            if self.room is not room or self.in_path.get().strip() != target or (room and not self.version_ready):
                 self.schedule_mod_scan()
                 return
             if error:
@@ -993,7 +1015,8 @@ class Desktop:
             missing, conflicts, extra = result
             if room:
                 matched = len(room["mods"]) - len(missing) - len(conflicts)
-                self.mod_status.set(f"Mod 扫描   已匹配 {matched}   ·   缺少 {len(missing)}   ·   冲突 {len(conflicts)}   ·   额外 {len(extra)}")
+                prefix = "版本已匹配" if self.version_notice == "版本已匹配" else "版本请手动核对"
+                self.mod_status.set(f"{prefix}  ·  Mod 匹配 {matched}  ·  缺少 {len(missing)}  ·  冲突 {len(conflicts)}  ·  额外 {len(extra)}")
             else:
                 self.mod_status.set(f"当前版本已安装 {len(extra)} 个 Mod。" if extra
                                     else "此目录没有启用的 Mod，可点「检查 Mod 清单」核对路径。")
@@ -1037,6 +1060,8 @@ class Desktop:
     def pick_join(self):
         value = filedialog.askdirectory(title="选择 PCL 当前版本的游戏文件夹，或它的 mods 文件夹")
         if value:
+            self.instance_list.set("")
+            self.selected_instance_id = None
             self.in_path.set(value)
 
     def pick_instance_root(self):
@@ -1054,6 +1079,10 @@ class Desktop:
         if self.scanning_instances:
             return
         self.scanning_instances = True
+        if self.room:
+            self.version_ready = False
+            self.version_notice = ""
+            self.schedule_mod_scan()
         exe_dir = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
         roots = [Path(os.environ.get("APPDATA", Path.home())) / ".minecraft", Path.cwd(),
                  exe_dir, Path.home(), Path.home() / "Desktop", Path.home() / "Downloads", *self.instance_roots]
@@ -1065,9 +1094,12 @@ class Desktop:
             self.scanning_instances = False
             if requested != tuple(self.instance_roots):
                 self.scan_instances()
+            elif self.room and self.version_ready:
+                self.schedule_mod_scan()
 
         def scan():
-            found = find_instances([*pcl_launcher_roots(), *roots])
+            versions = {}
+            found = find_instances([*pcl_launcher_roots(), *roots], versions)
             populated = []
             for path in dict.fromkeys(found.values()):
                 folder = selected_mods(path)
@@ -1077,19 +1109,27 @@ class Desktop:
                 except (OSError, ValueError):
                     continue
             preferred = populated[0] if len(populated) == 1 else None
-            return found, preferred
+            return found, preferred, versions
 
-        self.run_job(scan, self.show_instances, self.in_progress.set, finish)
+        def failed(error):
+            self.in_progress.set(error)
+            if self.room:
+                self.version_notice = "无法扫描 PCL 版本，可重新选择游戏目录。"
+                self.mod_status.set(self.version_notice)
+
+        self.run_job(scan, self.show_instances, failed, finish)
 
     def show_instances(self, scan):
-        found, preferred = scan
+        found, preferred, self.instance_versions = scan
         selection = self.instance_list.get()
         self.instances = list(found.values())
         self.instance_list.configure(values=list(found))
         if selection not in found:
             self.instance_list.set("")
         current = self.in_path.get().strip()
-        if not current and (preferred is not None or len(self.instances) == 1):
+        if self.room:
+            self.match_room_version()
+        elif not current and (preferred is not None or len(self.instances) == 1):
             self.instance_list.current(self.instances.index(preferred) if preferred is not None else 0)
             self.select_instance(None)
         elif selection not in found:
@@ -1105,13 +1145,69 @@ class Desktop:
     def select_instance(self, _):
         index = self.instance_list.current()
         if index >= 0:
+            self.selected_instance_id = self.instance_versions[self.instance_list.get()][0]
+            unchanged = self.in_path.get() == str(self.instances[index])
             self.in_path.set(str(self.instances[index]))
+            if unchanged or self.scanning_instances:
+                self.check_selected_version()
+
+    def match_room_version(self):
+        matches = [(label, identity) for label, (identity, version) in self.instance_versions.items()
+                   if version.matches(self.room)]
+        previous = next((label for label, identity in matches if identity == self.selected_instance_id), None)
+        if previous or len(matches) == 1:
+            self.instance_list.set(previous or matches[0][0])
+            self.select_instance(None)
+            return
+        self.instance_list.set("")
+        self.version_ready = False
+        if matches:
+            self.version_notice = f"找到 {len(matches)} 个匹配实例，请从游戏版本列表中选择。"
+        else:
+            self.version_notice = "未找到匹配版本。可在 PCL 安装房间所用版本，或核对后选择游戏目录。"
+        self.mod_status.set(self.version_notice)
+
+    def check_selected_version(self):
+        if not self.room:
+            return
+        current = self.in_path.get().strip()
+        if not current:
+            self.version_ready = False
+            self.version_notice = "请选择与房间匹配的 PCL 实例。"
+            self.schedule_mod_scan()
+            return
+        selected = self.instance_versions.get(self.instance_list.get())
+        directory = selected_mods(Path(current)).resolve()
+        index = self.instance_list.current()
+        if selected and directory != selected_mods(self.instances[index]).resolve():
+            selected = None
+            self.instance_list.set("")
+            self.selected_instance_id = None
+        if selected:
+            versions = [selected[1]]
+        else:
+            versions = [self.instance_versions[label][1] for label, path in zip(self.instance_list.cget("values"), self.instances)
+                        if selected_mods(path).resolve() == directory]
+        compatible = [version for version in versions if version.matches(self.room)]
+        if compatible:
+            self.version_ready = True
+            self.version_notice = "版本已匹配"
+        elif any(version.known for version in versions):
+            self.version_ready = False
+            self.version_notice = "所选 PCL 实例与房间版本不同，请切换版本。"
+        else:
+            self.version_ready = True
+            self.version_notice = "无法核实此目录的版本，请在 PCL 中确认。"
+        self.schedule_mod_scan()
 
     def join_sync(self):
         if self.join_busy:
             return
         if not self.room or not self.in_path.get().strip():
             self.in_progress.set("请先读取房间邀请并选择游戏目录。")
+            return
+        if self.scanning_instances or not self.version_ready:
+            self.in_progress.set("请先选择与房间匹配的 PCL 实例。")
             return
         path = Path(self.in_path.get().strip())
         if not path.is_dir():
