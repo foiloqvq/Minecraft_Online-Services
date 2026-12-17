@@ -31,7 +31,7 @@ ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 ICON = ASSETS / ("favicon.ico" if getattr(sys, "frozen", False) else "docs/favicon.ico")
 MARK = ASSETS / ("desktop-mark.png" if getattr(sys, "frozen", False) else "assets/desktop-mark.png")
 RELEASES = "https://github.com/foiloqvq/Minecraft_Online-Services/releases"
-DESKTOP_VERSION = "1.4.4"
+DESKTOP_VERSION = "1.4.5"
 
 
 def create_desktop_shortcut(executable, icon, arguments=""):
@@ -211,6 +211,8 @@ class Desktop:
         self.mod_result = None
         self.room = self.share = self.server = None
         self.host_busy = self.join_busy = False
+        self.importing = False
+        self.publishing_mods = False
         self.close_pending = False
         self.qr = None
         self.log_file = DATA / "blocklink.log"
@@ -438,7 +440,7 @@ class Desktop:
                                   ("服务器内存（MiB）", self.memory, None, "例如 3072"),
                                   ("邀请使用的电脑 IP", self.host_ip, ips + ["127.0.0.1"], "例如 192.168.1.20")]
         self.eula = tk.BooleanVar(value=self.settings.get("accepted", False))
-        self.public = tk.BooleanVar(value=False)
+        self.public = tk.BooleanVar(value=self.settings.get("discoverable", False))
         self.out_url = tk.StringVar()
         self.out_mc = tk.StringVar()
         self.host_status = tk.StringVar(value="等待开房")
@@ -462,11 +464,16 @@ class Desktop:
 
         mods = ttk.Frame(left, style="Card.TFrame", padding=(15, 11))
         mods.pack(fill="x", pady=(11, 0))
-        ttk.Label(mods, text="Mod 管理", style="Heading.Card.TLabel").pack(anchor="w", pady=(0, 7))
+        mod_header = ttk.Frame(mods, style="Card.TFrame")
+        mod_header.pack(fill="x", pady=(0, 7))
+        ttk.Label(mod_header, text="房间 Mod", style="Heading.Card.TLabel").pack(side="left")
+        self.refresh_share = ttk.Button(mod_header, text="发布共享清单", style="Compact.TButton",
+                                       command=self.refresh_shared_mods, state="disabled")
+        self.refresh_share.pack(side="right")
         tools = ttk.Frame(mods, style="Card.TFrame")
         tools.pack(fill="x")
         self.import_both = ttk.Button(tools, text="导入一套 Mod", command=lambda: self.import_mods("both"))
-        self.import_client = ttk.Button(tools, text="导入客户端 Mod", command=lambda: self.import_mods("client"))
+        self.import_client = ttk.Button(tools, text="导入并分享 Mod", command=lambda: self.import_mods("client"))
         mod_buttons = (self.import_both, self.import_client,
                        ttk.Button(tools, text="服务器 Mod 文件夹", command=lambda: self.open_folder("server")),
                        ttk.Button(tools, text="共享 Mod 文件夹", command=lambda: self.open_folder("client")))
@@ -482,7 +489,7 @@ class Desktop:
         ttk.Checkbutton(consent, text="同意 Minecraft EULA", variable=self.eula, style="Card.TCheckbutton").pack(side="left")
         ttk.Button(consent, text="阅读协议", style="Compact.TButton",
                    command=lambda: webbrowser.open("https://www.minecraft.net/eula")).pack(side="left", padx=(8, 0))
-        ttk.Checkbutton(controls, text="允许局域网搜索并获得邀请", variable=self.public,
+        ttk.Checkbutton(controls, text="在 Minecraft 和方块联机中广播房间", variable=self.public,
                         style="Card.TCheckbutton", command=self.apply_discovery).pack(anchor="w", pady=(5, 7))
         actions = ttk.Frame(controls, style="Card.TFrame")
         actions.pack(fill="x")
@@ -733,26 +740,43 @@ class Desktop:
             messagebox.showerror(APP, str(error))
 
     def import_mods(self, mode):
+        if self.importing or self.publishing_mods or (self.host_busy and (mode == "both" or not self.share)):
+            return
         try:
             targets = [(side, self.path_for(side)) for side in ("client", "server") if mode in (side, "both")]
         except ValueError as error:
             messagebox.showerror(APP, str(error))
             return
-        selection = filedialog.askdirectory(title="选择现有 Mod 文件夹或 Minecraft 游戏实例目录")
+        selection = filedialog.askdirectory(title="选择 PCL 当前版本的游戏目录或 mods 文件夹",
+                                            initialdir=self.in_path.get().strip() or None)
         if not selection:
             return
         path = Path(selection)
         source = path / "mods" if (path / "mods").is_dir() else path
-        self.set_import(False)
+        self.importing = True
+        self.refresh_share.state(["disabled"])
+        self.set_import()
         self.host_status.set("正在扫描并导入 Mod…")
-        self.run_job(lambda: copy_mods(source, targets, mode),
-                     lambda count: self.host_status.set(f"已复制 {count} 个文件。相同文件会跳过。"),
-                     self.host_error, lambda: self.set_import(True))
 
-    def set_import(self, enabled):
-        for button in (self.import_both, self.import_client):
-            button.configure(state="normal" if enabled else "disabled")
-        self.importing = not enabled
+        def imported(count):
+            if self.share:
+                self.refresh_shared_mods()
+            else:
+                self.host_status.set(f"已复制 {count} 个文件，下次开房时发布共享清单。")
+
+        self.run_job(lambda: copy_mods(source, targets, mode),
+                     imported, self.host_error, self.finish_import)
+
+    def finish_import(self):
+        self.importing = False
+        self.set_import()
+        if self.share and not self.publishing_mods:
+            self.refresh_share.state(["!disabled"])
+
+    def set_import(self):
+        self.import_both.configure(state="normal" if not self.host_busy and not self.importing else "disabled")
+        self.import_client.configure(state="normal" if (not self.host_busy or self.share) and
+                                     not (self.importing or self.publishing_mods) else "disabled")
 
     def host_error(self, error):
         self.host_status.set(error)
@@ -765,7 +789,9 @@ class Desktop:
         for button in (self.start_button, self.external_button):
             button.configure(state="disabled" if running else "normal")
         self.stop_button.configure(state="normal" if running else "disabled")
-        self.set_import(not running)
+        self.set_import()
+        if not running:
+            self.refresh_share.state(["disabled"])
 
     def start_host(self, external):
         if self.host_busy or getattr(self, "importing", False):
@@ -835,20 +861,59 @@ class Desktop:
             share.stop()
             return
         self.share = share
+        self.set_import()
+        self.refresh_share.state(["!disabled"])
         self.apply_discovery()
         meta = share.metadata
         self.host_status.set(f"房间已开放   ·   {meta['loader']} {meta['loaderVersion']}   ·   {len(meta['mods'])} 个共享 Mod")
         self.update_invite()
 
     def apply_discovery(self):
+        self.settings["discoverable"] = self.public.get()
+        try:
+            json_write(SETTINGS, self.settings)
+        except OSError as error:
+            self.log_text(f"无法保存局域网广播设置：{error}")
         if self.share:
             self.share.discoverable = self.public.get()
+            self.set_announce_ip()
             if self.public.get() and self.share.udp is None:
-                messagebox.showinfo(APP, "局域网发现端口正被占用。好友仍可使用邀请链接或二维码。")
+                self.log_text("方块联机发现端口被占用，仍可通过邀请链接加入。")
+
+    def set_announce_ip(self):
+        host = self.host_ip.get().strip()
+        self.share.announce_ip = host if host in local_ips() else ""
+
+    def refresh_shared_mods(self):
+        share = self.share
+        if not share or self.publishing_mods:
+            return
+        self.publishing_mods = True
+        self.set_import()
+        self.refresh_share.state(["disabled"])
+        self.host_status.set("正在刷新共享 Mod 清单…")
+
+        def published(count):
+            if self.share is share:
+                self.host_status.set(f"房间已开放 · 已共享 {count} 个 Mod。好友可重新读取原邀请。")
+
+        def failed(error):
+            if self.share is share:
+                self.host_error(error)
+
+        def finish():
+            self.publishing_mods = False
+            self.set_import()
+            if self.share:
+                self.refresh_share.state(["!disabled"])
+
+        self.run_job(share.refresh_mods, published, failed, finish)
 
     def update_invite(self):
         size = 164
         self.qr_view.delete("all")
+        if self.share and self.share.discoverable:
+            self.set_announce_ip()
         host = self.host_ip.get().strip()
         if not self.share or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,250}", host):
             self.out_url.set("")
@@ -889,6 +954,8 @@ class Desktop:
         if self.share:
             share, self.share = self.share, None
             threading.Thread(target=share.stop, daemon=True).start()
+        self.refresh_share.state(["disabled"])
+        self.set_import()
         self.update_invite()
         if self.server:
             self.server.stop()

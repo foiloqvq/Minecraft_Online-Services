@@ -23,6 +23,7 @@ AUTHOR = "大肥龙"
 DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "BlockLink"
 DISCOVERY_PORT = 37654
 DISCOVERY_QUERY = b"BlockLink/1 discover"
+MINECRAFT_LAN = ("224.0.2.60", 4445)
 MAX_MODS = 5000
 MAX_FILE = 4 * 1024**3
 TOKEN = re.compile(r"[0-9a-f]{32}")
@@ -158,24 +159,34 @@ class RoomShare:
         self.directory = directory
         self.apk = apk
         self.discoverable = False
+        self.announce_ip = ""
         self.httpd = None
         self.udp = None
         self.stopped = threading.Event()
-        files = {}
-        for file in mod_files(directory).values():
-            stat = file.stat()
-            if stat.st_size > MAX_FILE:
-                raise ValueError(f"Mod 文件超过 4 GB：{file.name}")
-            files[file.name] = (file, stat.st_size, stat.st_mtime_ns, digest(file))
-        if len(files) > MAX_MODS:
-            raise ValueError("房间的 Mod 数量超过上限。")
-        self.files = files
         self.metadata = {
             "protocol": 1, "name": name, "version": version, "loader": loader,
             "loaderVersion": loader_version, "gamePort": game_port,
-            "mods": [{"name": name, "size": size, "sha256": sha}
-                     for name, (_, size, _, sha) in files.items()],
         }
+        self.refresh_mods()
+
+    def refresh_mods(self):
+        files = {}
+        for file in mod_files(self.directory).values():
+            stat = file.stat()
+            if stat.st_size > MAX_FILE:
+                raise ValueError(f"Mod 文件超过 4 GB：{file.name}")
+            sha = digest(file)
+            final = file.stat()
+            if (stat.st_size, stat.st_mtime_ns) != (final.st_size, final.st_mtime_ns):
+                raise ValueError(f"文件正在修改，请稍后刷新：{file.name}")
+            files[file.name] = (file, stat.st_size, stat.st_mtime_ns, sha)
+        if len(files) > MAX_MODS:
+            raise ValueError("房间的 Mod 数量超过上限。")
+        metadata = dict(self.metadata, mods=[{"name": name, "size": size, "sha256": sha}
+                        for name, (_, size, _, sha) in files.items()])
+        self._snapshot = files, metadata
+        self.metadata = metadata
+        return len(files)
 
     def invite(self, host):
         return f"http://{url_host(host)}:{self.httpd.server_port}/r/{self.token}/"
@@ -213,13 +224,13 @@ class RoomShare:
                     if path in (prefix, prefix + "/"):
                         self.send_bytes(room.landing(), "text/html; charset=utf-8")
                     elif path == prefix + "/manifest":
-                        self.send_bytes(json.dumps(room.metadata, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+                        self.send_bytes(json.dumps(room._snapshot[1], ensure_ascii=False).encode(), "application/json; charset=utf-8")
                     elif path == prefix + "/android.apk" and room.apk and room.apk.is_file():
                         self.send_file(room.apk, "BlockLink-Android.apk", room.apk.stat().st_size,
                                        "application/vnd.android.package-archive")
                     elif path.startswith(prefix + "/mod/"):
                         name = urllib.parse.unquote(path[len(prefix + "/mod/"):])
-                        record = room.files.get(name)
+                        record = room._snapshot[0].get(name)
                         if record is None:
                             self.send_error(404)
                             return
@@ -252,6 +263,22 @@ class RoomShare:
                 self.udp = None
         if self.udp:
             threading.Thread(target=self.discovery_loop, daemon=True).start()
+        threading.Thread(target=self.announce_minecraft_lan, daemon=True).start()
+
+    def announce_minecraft_lan(self):
+        name = self.metadata["name"].replace("[", "［").replace("]", "］")
+        port = self.metadata["gamePort"]
+        packet = f"[MOTD]{name}[/MOTD][AD]{port}[/AD]".encode("utf-8")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP) as sender:
+            sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+            while not self.stopped.is_set():
+                if self.discoverable:
+                    try:
+                        sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(self.announce_ip or "0.0.0.0"))
+                        sender.sendto(packet, MINECRAFT_LAN)
+                    except OSError:
+                        pass
+                self.stopped.wait(1.5)
 
     def discovery_loop(self):
         while not self.stopped.is_set():
@@ -276,10 +303,10 @@ class RoomShare:
 
     def landing(self):
         escape = html.escape
-        meta = self.metadata
+        files, meta = self._snapshot
         prefix = f"/r/{self.token}"
         mods = "".join(f'<li><a href="{prefix}/mod/{urllib.parse.quote(name)}">{escape(name)}</a></li>'
-                       for name in self.files)
+                       for name in files)
         apk = (f'<a class="button" href="{prefix}/android.apk">下载 Android 同步助手</a>'
                if self.apk and self.apk.is_file() else "")
         return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -297,7 +324,7 @@ button{{padding:5px 9px}}li{{overflow-wrap:anywhere}}
 {escape(meta["loader"])} {escape(meta["loaderVersion"])}
 <p><label for="server">游戏地址</label><br><input id="server" readonly> <button id="copy" type="button">复制</button></p></section>
 {apk}<p>安装后，打开同步助手扫描电脑上的邀请二维码，或粘贴当前网页地址。</p>
-<section><strong>手动下载 Mod（{len(self.files)}）</strong><ul>{mods}</ul></section>
+<section><strong>手动下载 Mod（{len(files)}）</strong><ul>{mods}</ul></section>
 <footer>开发者 · {AUTHOR}</footer>
 <script>
 const address = document.getElementById('server');
@@ -353,7 +380,7 @@ def discover(refresh_interfaces=False):
                         previous = rooms.get(item["token"])
                         if previous is None or url < previous[0]:
                             rooms[item["token"]] = url, str(item["name"])[:100]
-            except (socket.timeout, ValueError, KeyError, TypeError):
+            except (socket.timeout, ConnectionResetError, ValueError, KeyError, TypeError):
                 continue
     return dict(sorted(rooms.values(), key=lambda entry: (entry[1].casefold(), entry[0])))
 
