@@ -31,7 +31,7 @@ ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 ICON = ASSETS / ("favicon.ico" if getattr(sys, "frozen", False) else "docs/favicon.ico")
 MARK = ASSETS / ("desktop-mark.png" if getattr(sys, "frozen", False) else "assets/desktop-mark.png")
 RELEASES = "https://github.com/foiloqvq/Minecraft_Online-Services/releases"
-DESKTOP_VERSION = "1.4.3"
+DESKTOP_VERSION = "1.4.4"
 
 
 def create_desktop_shortcut(executable, icon, arguments=""):
@@ -922,8 +922,9 @@ class Desktop:
     def invite_loaded(self, room):
         self.room = room
         self.in_mc.set(room["address"])
+        mods = f"{len(room['mods'])} 个共享 Mod" if room["mods"] else "无需同步 Mod，可直接连接"
         self.in_info.set(f"{room['name']}   ·   Minecraft {room['version']}   ·   {room['loader']} "
-                         f"{room['loaderVersion']}   ·   {len(room['mods'])} 个 Mod")
+                         f"{room['loaderVersion']}   ·   {mods}")
         self.scan_instances()
 
     def join_done(self):
@@ -1016,7 +1017,11 @@ class Desktop:
             if room:
                 matched = len(room["mods"]) - len(missing) - len(conflicts)
                 prefix = "版本已匹配" if self.version_notice == "版本已匹配" else "版本请手动核对"
-                self.mod_status.set(f"{prefix}  ·  Mod 匹配 {matched}  ·  缺少 {len(missing)}  ·  冲突 {len(conflicts)}  ·  额外 {len(extra)}")
+                if room["mods"]:
+                    detail = f"Mod 匹配 {matched}  ·  缺少 {len(missing)}  ·  冲突 {len(conflicts)}  ·  额外 {len(extra)}"
+                else:
+                    detail = "房间没有共享 Mod"
+                self.mod_status.set(f"{prefix}  ·  {detail}")
             else:
                 self.mod_status.set(f"当前版本已安装 {len(extra)} 个 Mod。" if extra
                                     else "此目录没有启用的 Mod，可点「检查 Mod 清单」核对路径。")
@@ -1063,6 +1068,7 @@ class Desktop:
             self.instance_list.set("")
             self.selected_instance_id = None
             self.in_path.set(value)
+            self.scan_instances()
 
     def pick_instance_root(self):
         start = filedialog.askdirectory(title="选择 PCL 所在目录或 Minecraft 游戏目录",
@@ -1086,13 +1092,15 @@ class Desktop:
         exe_dir = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
         roots = [Path(os.environ.get("APPDATA", Path.home())) / ".minecraft", Path.cwd(),
                  exe_dir, Path.home(), Path.home() / "Desktop", Path.home() / "Downloads", *self.instance_roots]
-        if self.in_path.get().strip():
-            roots.append(Path(self.in_path.get().strip()))
+        chosen_path = self.in_path.get().strip()
+        if chosen_path:
+            target = Path(chosen_path)
+            roots.append(target.parent if target.name.lower() == "mods" else target)
         requested = tuple(self.instance_roots)
 
         def finish():
             self.scanning_instances = False
-            if requested != tuple(self.instance_roots):
+            if requested != tuple(self.instance_roots) or (chosen_path != self.in_path.get().strip() and self.instance_list.current() < 0):
                 self.scan_instances()
             elif self.room and self.version_ready:
                 self.schedule_mod_scan()
@@ -1155,6 +1163,14 @@ class Desktop:
         matches = [(label, identity) for label, (identity, version) in self.instance_versions.items()
                    if version.matches(self.room)]
         previous = next((label for label, identity in matches if identity == self.selected_instance_id), None)
+        current = self.in_path.get().strip()
+        if not previous and current:
+            directory = selected_mods(Path(current)).resolve()
+            matching_labels = {label for label, _ in matches}
+            at_path = [label for label, path in zip(self.instance_list.cget("values"), self.instances)
+                       if label in matching_labels and selected_mods(path).resolve() == directory]
+            if len(at_path) == 1:
+                previous = at_path[0]
         if previous or len(matches) == 1:
             self.instance_list.set(previous or matches[0][0])
             self.select_instance(None)
@@ -1163,6 +1179,9 @@ class Desktop:
         self.version_ready = False
         if matches:
             self.version_notice = f"找到 {len(matches)} 个匹配实例，请从游戏版本列表中选择。"
+        elif current and Path(current).is_dir():
+            self.check_selected_version()
+            return
         else:
             self.version_notice = "未找到匹配版本。可在 PCL 安装房间所用版本，或核对后选择游戏目录。"
         self.mod_status.set(self.version_notice)
