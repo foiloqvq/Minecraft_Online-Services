@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import queue
@@ -19,13 +20,16 @@ from blocklink import APP, AUTHOR, DATA, RoomShare, digest, discover, get_room, 
 from server import LOADERS, MinecraftServer, VERSION
 
 
-BG, CARD, FIELD = "#111e2a", "#1c2d3b", "#142430"
-TEXT, MUTED, GREEN = "#edf5f2", "#aabfc8", "#a8ecc0"
+BG, SIDEBAR, CARD, FIELD = "#101916", "#14211c", "#1a2923", "#111d18"
+LINE, BUTTON, HOVER = "#2b4035", "#273a30", "#344c3e"
+TEXT, MUTED, GREEN, DARK = "#eef5ef", "#acbeb3", "#c5eda1", "#142319"
 FONT = "Microsoft YaHei UI"
 SETTINGS = DATA / "settings.json"
-ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent / "docs"))
-ICON = ASSETS / "favicon.ico"
+ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+ICON = ASSETS / ("favicon.ico" if getattr(sys, "frozen", False) else "docs/favicon.ico")
+MARK = ASSETS / ("desktop-mark.png" if getattr(sys, "frozen", False) else "assets/desktop-mark.png")
 RELEASES = "https://github.com/foiloqvq/Minecraft_Online-Services/releases"
+DESKTOP_VERSION = "1.2.0"
 
 
 def create_desktop_shortcut(executable, icon, arguments=""):
@@ -123,51 +127,131 @@ class Desktop:
         if ICON.is_file():
             self.root.iconbitmap(default=str(ICON))
         self.root.configure(background=BG)
-        self.root.geometry("900x790")
-        self.root.minsize(800, 735)
+        width = max(930, min(1100, self.root.winfo_screenwidth() - 60))
+        height = max(676, min(730, self.root.winfo_screenheight() - 92))
+        x = max(0, (self.root.winfo_screenwidth() - width) // 2)
+        y = max(0, (self.root.winfo_screenheight() - height - 56) // 2)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(930, 676)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.setup_style()
-
-        title = ttk.Frame(root, padding=(24, 16, 24, 9))
-        title.pack(fill="x")
-        ttk.Label(title, text=f"开发者 · {AUTHOR}", style="Muted.TLabel").pack(side="right", anchor="n", pady=(6, 0))
-        ttk.Label(title, text=APP, style="Title.TLabel").pack(anchor="w")
-        ttk.Label(title, text="Minecraft Java 联机与 Mod 同步", style="Muted.TLabel").pack(anchor="w", pady=(1, 0))
-        self.tabs = ttk.Notebook(root)
-        self.tabs.pack(expand=True, fill="both", padx=24, pady=(0, 22))
-        self.host_tab = ttk.Frame(self.tabs, padding=15)
-        self.join_tab = ttk.Frame(self.tabs, padding=15)
-        self.download_tab = ttk.Frame(self.tabs, padding=15)
-        self.log_tab = ttk.Frame(self.tabs, padding=15)
-        self.tabs.add(self.host_tab, text="开房")
-        self.tabs.add(self.join_tab, text="加入房间")
-        self.tabs.add(self.download_tab, text="快速下载")
-        self.tabs.add(self.log_tab, text="运行日志")
+        self.make_navigation()
         self.make_host()
         self.make_join()
         self.make_downloads()
-        self.log = tk.Text(self.log_tab, bg=FIELD, fg=TEXT, relief="flat", wrap="word",
-                           font=("Consolas", 10), padx=10, pady=10, state="disabled")
-        bar = ttk.Scrollbar(self.log_tab, orient="vertical", command=self.log.yview)
+        self.make_log()
+        self.show_page(self.host_tab)
+        self.root.after_idle(self.dark_caption)
+        self.root.after(60, self.pump)
+
+    def dark_caption(self, window=None):
+        if sys.platform != "win32":
+            return
+        window = window or self.root
+        if not window.winfo_exists():
+            return
+        get_parent = ctypes.windll.user32.GetParent
+        get_parent.argtypes = [ctypes.c_void_p]
+        get_parent.restype = ctypes.c_void_p
+        hwnd = get_parent(window.winfo_id())
+        enabled = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(enabled), ctypes.sizeof(enabled))
+
+    def make_navigation(self):
+        sidebar = ttk.Frame(self.root, style="Sidebar.TFrame", width=166, padding=(14, 24, 14, 17))
+        sidebar.pack(side="left", fill="y")
+        sidebar.pack_propagate(False)
+        brand = ttk.Frame(sidebar, style="Sidebar.TFrame")
+        brand.pack(fill="x", padx=3, pady=(0, 26))
+        if MARK.is_file():
+            self.mark = tk.PhotoImage(file=MARK)
+            ttk.Label(brand, image=self.mark, style="Sidebar.TLabel").pack(side="left", padx=(0, 8))
+        wordmark = ttk.Frame(brand, style="Sidebar.TFrame")
+        wordmark.pack(side="left")
+        ttk.Label(wordmark, text=APP, style="Brand.Sidebar.TLabel").pack(anchor="w")
+        ttk.Label(wordmark, text="Minecraft Java", style="Small.Sidebar.TLabel").pack(anchor="w")
+
+        footer = ttk.Frame(sidebar, style="Sidebar.TFrame", padding=(4, 0))
+        footer.pack(side="bottom", fill="x")
+        ttk.Label(footer, text=f"开发者 · {AUTHOR}", style="Sidebar.TLabel").pack(anchor="w")
+        ttk.Label(footer, text=f"Windows  {DESKTOP_VERSION}", style="Small.Sidebar.TLabel").pack(anchor="w", pady=(4, 0))
+
+        content = ttk.Frame(self.root, padding=(24, 20, 24, 18))
+        content.pack(side="left", expand=True, fill="both")
+        self.page_title = tk.StringVar()
+        self.page_description = tk.StringVar()
+        ttk.Label(content, textvariable=self.page_title, style="Title.TLabel").pack(anchor="w")
+        ttk.Label(content, textvariable=self.page_description, style="Muted.TLabel").pack(anchor="w", pady=(4, 17))
+        self.deck = ttk.Frame(content)
+        self.deck.pack(expand=True, fill="both")
+        self.deck.columnconfigure(0, weight=1)
+        self.deck.rowconfigure(0, weight=1)
+        self.host_tab = ttk.Frame(self.deck)
+        self.join_tab = ttk.Frame(self.deck)
+        self.download_tab = ttk.Frame(self.deck)
+        self.log_tab = ttk.Frame(self.deck)
+        pages = [
+            (self.host_tab, "⌂    开房", "创建房间", "启动 Minecraft Java 服务器，或为已有服务器生成邀请。"),
+            (self.join_tab, "↪    加入房间", "加入房间", "读取房主的邀请、同步 Mod，再从 PCL 进入多人游戏。"),
+            (self.download_tab, "↓    快速下载", "快速下载", "获取 Windows 和 Android 安装文件。"),
+            (self.log_tab, "≡    运行日志", "运行日志", "查看 Java 服务端的启动、Mod 加载和存档进度。"),
+        ]
+        self.pages = {}
+        self.active_page = None
+        for page, label, title, description in pages:
+            button = ttk.Button(sidebar, text=label, style="Nav.TButton",
+                                command=lambda selected=page: self.show_page(selected))
+            button.pack(fill="x", pady=(0, 5))
+            self.pages[page] = button, title, description
+
+    def show_page(self, page):
+        if self.active_page:
+            self.active_page.grid_remove()
+            self.pages[self.active_page][0].state(["!selected"])
+        button, title, description = self.pages[page]
+        page.grid(row=0, column=0, sticky="nsew")
+        self.active_page = page
+        self.page_title.set(title)
+        self.page_description.set(description)
+        button.state(["selected"])
+
+    def make_log(self):
+        panel = ttk.Frame(self.log_tab, style="Card.TFrame", padding=8)
+        panel.pack(expand=True, fill="both")
+        self.log = tk.Text(panel, bg=FIELD, fg=TEXT, selectbackground=HOVER, selectforeground=TEXT,
+                           relief="flat", borderwidth=0, highlightthickness=0, wrap="word",
+                           font=("Consolas", 10), padx=12, pady=12)
+        self.log.tag_configure("empty", foreground=MUTED, font=(FONT, 10))
+        self.log.insert("end", "等待服务器输出…", "empty")
+        self.log.configure(state="disabled")
+        bar = ttk.Scrollbar(panel, orient="vertical", command=self.log.yview)
         self.log.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
         self.log.pack(expand=True, fill="both")
-        self.root.after(60, self.pump)
 
     def make_downloads(self):
-        tab = self.download_tab
-        ttk.Label(tab, text="客户端下载", style="Heading.TLabel").pack(anchor="w")
-        row = ttk.Frame(tab)
-        row.pack(fill="x", pady=(8, 0))
-        for label, asset in (("下载 Windows 版", "BlockLink.exe"), ("下载 Android 版", "BlockLink-Android.apk")):
-            ttk.Button(row, text=label, style="Primary.TButton",
-                       command=lambda name=asset: webbrowser.open(f"{RELEASES}/latest/download/{name}")).pack(side="left", padx=(0, 8))
-        ttk.Button(row, text="版本记录", command=lambda: webbrowser.open(RELEASES)).pack(side="left")
-        ttk.Separator(tab).pack(fill="x", pady=17)
-        self.shortcut_button = ttk.Button(tab, text="添加到电脑桌面", command=self.add_desktop_icon)
-        self.shortcut_button.pack(anchor="w")
+        downloads = ttk.Frame(self.download_tab)
+        downloads.pack(fill="x")
+        options = (("Windows 版", "便携 EXE · 开服、加入房间、同步 Mod", "BlockLink.exe"),
+                   ("Android 版", "签名 APK · 扫码加入、同步 Mod", "BlockLink-Android.apk"))
+        for index, (name, detail, asset) in enumerate(options):
+            downloads.columnconfigure(index, weight=1, uniform="download")
+            panel = ttk.Frame(downloads, padding=18, style="Card.TFrame")
+            panel.grid(row=0, column=index, sticky="nsew", padx=(0, 7) if index == 0 else (7, 0))
+            ttk.Label(panel, text=name, style="Heading.Card.TLabel").pack(anchor="w")
+            ttk.Label(panel, text=detail, style="Muted.Card.TLabel").pack(anchor="w", pady=(4, 16))
+            ttk.Button(panel, text=f"下载 {name}", style="Primary.TButton",
+                       command=lambda file=asset: webbrowser.open(f"{RELEASES}/latest/download/{file}")).pack(anchor="w")
+        panel = ttk.Frame(self.download_tab, style="Card.TFrame", padding=18)
+        panel.pack(fill="x", pady=(14, 0))
+        ttk.Label(panel, text="快捷方式与更新", style="Heading.Card.TLabel").pack(anchor="w", pady=(0, 10))
+        controls = ttk.Frame(panel, style="Card.TFrame")
+        controls.pack(fill="x")
+        self.shortcut_button = ttk.Button(controls, text="添加到电脑桌面", command=self.add_desktop_icon)
+        self.shortcut_button.pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text="版本记录", command=lambda: webbrowser.open(RELEASES)).pack(side="left")
         self.shortcut_status = tk.StringVar()
-        ttk.Label(tab, textvariable=self.shortcut_status, style="Status.TLabel", wraplength=745).pack(anchor="w", pady=(8, 0))
+        ttk.Label(panel, textvariable=self.shortcut_status, style="Status.Card.TLabel", wraplength=625).pack(anchor="w", pady=(8, 0))
 
     def add_desktop_icon(self):
         executable = Path(sys.executable).resolve()
@@ -188,25 +272,48 @@ class Desktop:
                      lambda: self.shortcut_button.state(["!disabled"]))
 
     def setup_style(self):
-        style = ttk.Style()
+        style = ttk.Style(self.root)
         style.theme_use("clam")
-        style.configure(".", background=BG, foreground=TEXT, font=(FONT, 10), bordercolor=BG)
-        style.configure("Title.TLabel", foreground=TEXT, font=(FONT, 24, "bold"))
-        style.configure("Heading.TLabel", foreground=TEXT, font=(FONT, 13, "bold"))
+        style.configure(".", background=BG, foreground=TEXT, font=(FONT, 10),
+                        bordercolor=LINE, lightcolor=LINE, darkcolor=LINE, focuscolor=BG)
+        style.configure("Title.TLabel", font=(FONT, 25, "bold"))
         style.configure("Muted.TLabel", foreground=MUTED)
-        style.configure("Status.TLabel", foreground=GREEN)
-        style.configure("TNotebook", background=BG, borderwidth=0)
-        style.configure("TNotebook.Tab", background=FIELD, padding=(18, 9), foreground=MUTED, borderwidth=0)
-        style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", TEXT)])
-        style.configure("TButton", background=CARD, foreground=TEXT, padding=(9, 5), focuscolor=BG)
-        style.map("TButton", background=[("active", "#304959")], foreground=[("disabled", "#83949e")])
-        style.configure("Primary.TButton", background=GREEN, foreground="#142b23", font=(FONT, 10, "bold"))
-        style.map("Primary.TButton", background=[("disabled", CARD), ("active", "#c6f5d6")])
-        style.configure("TEntry", fieldbackground=FIELD, insertcolor=TEXT, padding=5)
-        style.map("TEntry", fieldbackground=[("readonly", FIELD)])
-        style.configure("TCombobox", fieldbackground=FIELD, arrowcolor=TEXT, padding=5)
-        style.map("TCombobox", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", TEXT)])
-        style.map("TCheckbutton", background=[("active", BG)], indicatorcolor=[("selected", GREEN)])
+        style.configure("Card.TFrame", background=CARD)
+        style.configure("Card.TLabel", background=CARD)
+        style.configure("Heading.Card.TLabel", font=(FONT, 13, "bold"))
+        style.configure("Muted.Card.TLabel", foreground=MUTED)
+        style.configure("Status.Card.TLabel", foreground=GREEN)
+        style.configure("Sidebar.TFrame", background=SIDEBAR)
+        style.configure("Sidebar.TLabel", background=SIDEBAR)
+        style.configure("Brand.Sidebar.TLabel", font=(FONT, 13, "bold"))
+        style.configure("Small.Sidebar.TLabel", font=(FONT, 8), foreground=MUTED)
+        style.configure("TButton", background=BUTTON, padding=(11, 7),
+                        borderwidth=1, focusthickness=1, focuscolor=GREEN)
+        style.map("TButton", background=[("disabled", CARD), ("pressed", LINE), ("active", HOVER)],
+                  foreground=[("disabled", "#83978b")])
+        style.configure("Primary.TButton", background=GREEN, foreground=DARK, padding=(13, 8),
+                        bordercolor=GREEN, lightcolor=GREEN, darkcolor=GREEN, font=(FONT, 10, "bold"), focuscolor=DARK)
+        style.map("Primary.TButton", background=[("disabled", CARD), ("pressed", "#a5cd88"), ("active", "#dcf6c3")],
+                  bordercolor=[("disabled", LINE)], lightcolor=[("disabled", LINE)], darkcolor=[("disabled", LINE)])
+        style.configure("Compact.TButton", padding=(8, 4), font=(FONT, 9))
+        style.configure("Nav.TButton", background=SIDEBAR, foreground=MUTED, padding=(10, 10),
+                        borderwidth=0, anchor="w", font=(FONT, 10, "bold"))
+        style.map("Nav.TButton", background=[("selected", BUTTON), ("active", CARD)],
+                  foreground=[("selected", GREEN), ("active", TEXT)])
+        for field in ("TEntry", "TCombobox"):
+            style.configure(field, fieldbackground=FIELD, background=FIELD, insertcolor=TEXT,
+                            arrowcolor=MUTED, padding=(8, 6), borderwidth=1,
+                            selectbackground=HOVER, selectforeground=TEXT)
+            style.map(field, fieldbackground=[("disabled", CARD), ("readonly", FIELD)],
+                      bordercolor=[("focus", "#73936e")], foreground=[("disabled", "#83978b")])
+        for option, value in (("background", FIELD), ("foreground", TEXT), ("selectBackground", HOVER),
+                              ("selectForeground", TEXT), ("font", (FONT, 10))):
+            self.root.option_add(f"*TCombobox*Listbox.{option}", value)
+        style.configure("Card.TCheckbutton", background=CARD, indicatorbackground=FIELD, indicatorforeground=DARK,
+                        upperbordercolor=LINE, lowerbordercolor=LINE, focuscolor=GREEN)
+        style.map("Card.TCheckbutton", background=[("active", CARD)],
+                  indicatorbackground=[("selected", GREEN)], indicatorcolor=[("selected", GREEN), ("!selected", FIELD)])
+        style.configure("Vertical.TScrollbar", background=BUTTON, troughcolor=FIELD, arrowcolor=MUTED, gripcount=0)
 
     def variable(self, name, default):
         return tk.StringVar(value=str(self.settings.get(name, default)))
@@ -221,68 +328,121 @@ class Desktop:
         self.memory = self.variable("memory", 3072)
         ips = local_ips()
         self.host_ip = tk.StringVar(value=ips[0] if ips else "127.0.0.1")
+        self.connection_fields = [("游戏端口", self.game_port, None), ("共享端口", self.share_port, None),
+                                  ("服务器内存（MiB）", self.memory, None),
+                                  ("邀请使用的电脑 IP", self.host_ip, ips + ["127.0.0.1"])]
         self.eula = tk.BooleanVar(value=self.settings.get("accepted", False))
         self.public = tk.BooleanVar(value=False)
         self.out_url = tk.StringVar()
         self.out_mc = tk.StringVar()
-        self.host_status = tk.StringVar(value="准备开服")
-        form = ttk.Frame(self.host_tab)
-        form.pack(fill="x")
-        fields = [("房间名", self.name, None), ("游戏版本", self.version, None),
-                  ("加载器", self.loader, LOADERS), ("加载器版本（可留空）", self.build, None),
-                  ("游戏端口", self.game_port, None), ("共享端口", self.share_port, None),
-                  ("服务器内存 MiB", self.memory, None), ("邀请使用的电脑 IP", self.host_ip, ips + ["127.0.0.1"])]
-        self.host_inputs = []
-        for index, (label, value, options) in enumerate(fields):
-            frame = ttk.Frame(form, padding=(0, 0, 10, 5))
-            frame.grid(row=index // 4, column=index % 4, sticky="ew")
-            form.columnconfigure(index % 4, weight=1, uniform="field")
-            ttk.Label(frame, text=label, style="Muted.TLabel").pack(anchor="w", pady=(0, 3))
-            widget = (ttk.Combobox(frame, textvariable=value, values=options, width=17,
-                                   state="readonly" if label == "加载器" else "normal")
-                      if options is not None else ttk.Entry(frame, textvariable=value, width=18))
-            widget.pack(fill="x")
-            if value is not self.host_ip:
-                self.host_inputs.append((widget, "readonly" if value is self.loader else "normal"))
-        self.host_ip.trace_add("write", lambda *_: self.update_invite())
+        self.host_status = tk.StringVar(value="等待开房")
 
-        mods = ttk.Frame(self.host_tab)
-        mods.pack(fill="x", pady=(8, 6))
-        self.import_both = ttk.Button(mods, text="导入一套 Mod", command=lambda: self.import_mods("both"))
-        self.import_both.pack(side="left", padx=(0, 6))
-        self.import_client = ttk.Button(mods, text="导入客户端 Mod", command=lambda: self.import_mods("client"))
-        self.import_client.pack(side="left", padx=(0, 6))
-        ttk.Button(mods, text="服务器 Mod 文件夹", command=lambda: self.open_folder("server")).pack(side="left", padx=(0, 6))
-        ttk.Button(mods, text="共享 Mod 文件夹", command=lambda: self.open_folder("client")).pack(side="left")
-        consent = ttk.Frame(self.host_tab)
-        consent.pack(fill="x", pady=(1, 3))
-        ttk.Checkbutton(consent, text="同意 Minecraft EULA", variable=self.eula).pack(side="left")
-        ttk.Button(consent, text="阅读协议", command=lambda: webbrowser.open("https://www.minecraft.net/eula")).pack(side="left", padx=7)
-        ttk.Checkbutton(consent, text="允许局域网搜索并获得邀请", variable=self.public,
-                        command=self.apply_discovery).pack(side="left", padx=10)
-        actions = ttk.Frame(self.host_tab)
-        actions.pack(fill="x", pady=(5, 7))
+        self.host_tab.columnconfigure(0, weight=1, minsize=398)
+        self.host_tab.columnconfigure(1, weight=1, minsize=264)
+        left = ttk.Frame(self.host_tab)
+        left.grid(row=0, column=0, sticky="new", padx=(0, 7))
+        settings = ttk.Frame(left, style="Card.TFrame", padding=(15, 12))
+        settings.pack(fill="x")
+        toolbar = ttk.Frame(settings, style="Card.TFrame")
+        toolbar.pack(fill="x", pady=(0, 8))
+        ttk.Label(toolbar, text="房间设置", style="Heading.Card.TLabel").pack(side="left")
+        ttk.Button(toolbar, text="连接设置", style="Compact.TButton", command=self.show_connection_settings).pack(side="right")
+        self.host_inputs = self.form_fields(settings, [
+            ("房间名", self.name, None), ("游戏版本", self.version, None),
+            ("加载器", self.loader, LOADERS), ("加载器版本（可留空）", self.build, None),
+        ])
+
+        mods = ttk.Frame(left, style="Card.TFrame", padding=(15, 11))
+        mods.pack(fill="x", pady=(11, 0))
+        ttk.Label(mods, text="Mod 管理", style="Heading.Card.TLabel").pack(anchor="w", pady=(0, 7))
+        tools = ttk.Frame(mods, style="Card.TFrame")
+        tools.pack(fill="x")
+        self.import_both = ttk.Button(tools, text="导入一套 Mod", command=lambda: self.import_mods("both"))
+        self.import_client = ttk.Button(tools, text="导入客户端 Mod", command=lambda: self.import_mods("client"))
+        mod_buttons = (self.import_both, self.import_client,
+                       ttk.Button(tools, text="服务器 Mod 文件夹", command=lambda: self.open_folder("server")),
+                       ttk.Button(tools, text="共享 Mod 文件夹", command=lambda: self.open_folder("client")))
+        for index, button in enumerate(mod_buttons):
+            tools.columnconfigure(index % 2, weight=1, uniform="mod")
+            button.grid(row=index // 2, column=index % 2, sticky="ew", padx=(0, 4) if index % 2 == 0 else (4, 0),
+                        pady=(0, 6) if index < 2 else 0)
+
+        controls = ttk.Frame(left, style="Card.TFrame", padding=(15, 10))
+        controls.pack(fill="x", pady=(11, 0))
+        consent = ttk.Frame(controls, style="Card.TFrame")
+        consent.pack(fill="x")
+        ttk.Checkbutton(consent, text="同意 Minecraft EULA", variable=self.eula, style="Card.TCheckbutton").pack(side="left")
+        ttk.Button(consent, text="阅读协议", style="Compact.TButton",
+                   command=lambda: webbrowser.open("https://www.minecraft.net/eula")).pack(side="left", padx=(8, 0))
+        ttk.Checkbutton(controls, text="允许局域网搜索并获得邀请", variable=self.public,
+                        style="Card.TCheckbutton", command=self.apply_discovery).pack(anchor="w", pady=(5, 7))
+        actions = ttk.Frame(controls, style="Card.TFrame")
+        actions.pack(fill="x")
         self.start_button = ttk.Button(actions, text="一键开服", style="Primary.TButton", command=lambda: self.start_host(False))
         self.start_button.pack(side="left", padx=(0, 8))
         self.external_button = ttk.Button(actions, text="共享已有服务器", command=lambda: self.start_host(True))
-        self.external_button.pack(side="left", padx=(0, 8))
+        self.external_button.pack(side="left", padx=(0, 8), fill="x", expand=True)
         self.stop_button = ttk.Button(actions, text="关闭房间", command=self.stop_host, state="disabled")
         self.stop_button.pack(side="left")
-        ttk.Label(self.host_tab, textvariable=self.host_status, style="Status.TLabel", wraplength=790).pack(anchor="w", pady=(2, 7))
-        ttk.Separator(self.host_tab).pack(fill="x", pady=(0, 7))
+        self.status_label(controls, self.host_status, 360).pack(anchor="w", fill="x", pady=(7, 0))
 
-        result = ttk.Frame(self.host_tab)
-        result.pack(fill="x")
-        data = ttk.Frame(result)
-        data.pack(side="left", fill="x", expand=True, anchor="nw", padx=(0, 14))
-        ttk.Label(data, text="邀请好友", style="Heading.TLabel").pack(anchor="w", pady=(0, 7))
-        self.copy_field(data, self.out_url, "邀请链接")
-        self.copy_field(data, self.out_mc, "游戏地址")
-        ttk.Label(data, text="邀请链接用于同步 Mod，游戏地址填入多人游戏。", style="Muted.TLabel",
-                  wraplength=410).pack(anchor="w", pady=(3, 0))
-        self.qr_label = tk.Label(result, text="开房后显示二维码", bg=FIELD, fg=MUTED, font=(FONT, 10),
-                                 width=22, height=8, padx=10, pady=6)
-        self.qr_label.pack(side="right", anchor="ne")
+        invite = ttk.Frame(self.host_tab, style="Card.TFrame", padding=(16, 13))
+        invite.grid(row=0, column=1, sticky="new", padx=(7, 0))
+        ttk.Label(invite, text="邀请好友", style="Heading.Card.TLabel").pack(anchor="w")
+        self.qr_view = tk.Canvas(invite, width=164, height=164, bg=FIELD, bd=0,
+                                 highlightbackground=LINE, highlightthickness=1)
+        self.qr_view.pack(pady=(13, 7))
+        self.qr_hint = tk.StringVar()
+        ttk.Label(invite, textvariable=self.qr_hint, style="Muted.Card.TLabel").pack()
+        self.copy_field(invite, self.out_url, "邀请链接 · 同步 Mod")
+        self.copy_field(invite, self.out_mc, "游戏地址 · 多人游戏")
+        self.host_ip.trace_add("write", lambda *_: self.update_invite())
+        self.update_invite()
+
+    def form_fields(self, parent, fields):
+        form = ttk.Frame(parent, style="Card.TFrame")
+        form.pack(fill="x")
+        controls = []
+        for index, (label, value, choices) in enumerate(fields):
+            column = index % 2
+            form.columnconfigure(column, weight=1, uniform="field")
+            cell = ttk.Frame(form, style="Card.TFrame")
+            cell.grid(row=index // 2, column=column, sticky="ew",
+                      padx=(0, 5) if column == 0 else (5, 0), pady=(0, 7) if index < 2 else 0)
+            ttk.Label(cell, text=label, style="Muted.Card.TLabel").pack(anchor="w", pady=(0, 3))
+            normal = "readonly" if value is self.loader else "normal"
+            if choices is None:
+                widget = ttk.Entry(cell, textvariable=value, width=12)
+            else:
+                widget = ttk.Combobox(cell, textvariable=value, values=choices, width=12, state=normal)
+            widget.pack(fill="x")
+            controls.append((widget, normal))
+        return controls
+
+    def show_connection_settings(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("连接设置 · 方块联机")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        dialog.configure(background=CARD)
+        panel = ttk.Frame(dialog, style="Card.TFrame", padding=18)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text="连接设置", style="Heading.Card.TLabel").pack(anchor="w", pady=(0, 10))
+        controls = self.form_fields(panel, self.connection_fields)
+        if self.host_busy:
+            for widget, _ in controls[:-1]:
+                widget.state(["disabled"])
+        ttk.Button(panel, text="完成", style="Primary.TButton", command=dialog.destroy).pack(anchor="e", pady=(12, 0))
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        dialog.update_idletasks()
+        dialog.geometry(f"+{self.root.winfo_rootx() + (self.root.winfo_width() - dialog.winfo_reqwidth()) // 2}"
+                        f"+{self.root.winfo_rooty() + 100}")
+        self.dark_caption(dialog)
+        dialog.grab_set()
+        controls[0 if not self.host_busy else -1][0].focus_set()
+
+    def status_label(self, parent, variable, wraplength):
+        return ttk.Label(parent, textvariable=variable, style="Status.Card.TLabel", wraplength=wraplength)
 
     def make_join(self):
         self.in_url = tk.StringVar()
@@ -290,39 +450,63 @@ class Desktop:
         self.in_info = tk.StringVar(value="粘贴房主的邀请链接，或搜索局域网房间。")
         self.in_path = self.variable("join_path", "")
         self.in_progress = tk.StringVar()
-        ttk.Label(self.join_tab, text="房间邀请", style="Heading.TLabel").pack(anchor="w")
-        invitation = ttk.Frame(self.join_tab)
-        invitation.pack(fill="x", pady=(5, 10))
+        room = ttk.Frame(self.join_tab, style="Card.TFrame", padding=(16, 12))
+        room.pack(fill="x")
+        ttk.Label(room, text="房间邀请", style="Heading.Card.TLabel").pack(anchor="w")
+        ttk.Label(room, text="房主的邀请链接", style="Muted.Card.TLabel").pack(anchor="w", pady=(6, 3))
+        invitation = ttk.Frame(room, style="Card.TFrame")
+        invitation.pack(fill="x")
         ttk.Entry(invitation, textvariable=self.in_url).pack(side="left", expand=True, fill="x")
-        ttk.Button(invitation, text="读取邀请", command=lambda: self.load_invite(self.in_url.get())).pack(side="left", padx=(8, 0))
+        ttk.Button(invitation, text="读取邀请", style="Primary.TButton",
+                   command=lambda: self.load_invite(self.in_url.get())).pack(side="left", padx=(8, 0))
         ttk.Button(invitation, text="搜索局域网", command=self.scan_network).pack(side="left", padx=(8, 0))
-        self.room_list = ttk.Combobox(self.join_tab, state="readonly")
+        ttk.Label(room, text="发现的局域网房间", style="Muted.Card.TLabel").pack(anchor="w", pady=(7, 3))
+        self.room_list = ttk.Combobox(room, state="readonly")
         self.room_list.bind("<<ComboboxSelected>>", self.select_room)
-        self.room_list.pack(fill="x", pady=(0, 12))
-        ttk.Label(self.join_tab, textvariable=self.in_info, style="Status.TLabel", wraplength=740).pack(anchor="w")
-        self.copy_field(self.join_tab, self.in_mc, "游戏地址")
-        ttk.Separator(self.join_tab).pack(fill="x", pady=15)
-        ttk.Label(self.join_tab, text="PCL 游戏实例", style="Heading.TLabel").pack(anchor="w")
-        path_frame = ttk.Frame(self.join_tab)
-        path_frame.pack(fill="x", pady=(5, 8))
+        self.room_list.pack(fill="x")
+        self.status_label(room, self.in_info, 660).pack(anchor="w", fill="x", pady=(6, 0))
+        self.copy_field(room, self.in_mc, "游戏地址")
+
+        game = ttk.Frame(self.join_tab, style="Card.TFrame", padding=(16, 12))
+        game.pack(fill="x", pady=(10, 0))
+        ttk.Label(game, text="PCL 游戏实例", style="Heading.Card.TLabel").pack(anchor="w")
+        ttk.Label(game, text="同步目标目录", style="Muted.Card.TLabel").pack(anchor="w", pady=(6, 3))
+        path_frame = ttk.Frame(game, style="Card.TFrame")
+        path_frame.pack(fill="x")
         ttk.Entry(path_frame, textvariable=self.in_path).pack(side="left", expand=True, fill="x")
         ttk.Button(path_frame, text="选择游戏目录", command=self.pick_join).pack(side="left", padx=(8, 0))
         ttk.Button(path_frame, text="扫描实例", command=self.scan_instances).pack(side="left", padx=(8, 0))
-        self.instance_list = ttk.Combobox(self.join_tab, state="readonly")
+        ttk.Label(game, text="扫描到的游戏实例", style="Muted.Card.TLabel").pack(anchor="w", pady=(6, 3))
+        self.instance_list = ttk.Combobox(game, state="readonly")
         self.instance_list.bind("<<ComboboxSelected>>", self.select_instance)
-        self.instance_list.pack(fill="x", pady=(0, 9))
+        self.instance_list.pack(fill="x")
         self.instances = []
-        ttk.Label(self.join_tab, text="开启版本隔离时，选择 PCL「版本设置 → 游戏文件夹」打开的目录。",
-                  style="Muted.TLabel", wraplength=745).pack(anchor="w")
-        ttk.Button(self.join_tab, text="同步缺少的 Mod", style="Primary.TButton", command=self.join_sync).pack(anchor="w", pady=12)
-        ttk.Label(self.join_tab, textvariable=self.in_progress, style="Status.TLabel", wraplength=745).pack(anchor="w")
+        ttk.Label(game, text="开启版本隔离时，选择 PCL「版本设置 → 游戏文件夹」打开的目录。",
+                  style="Muted.Card.TLabel", wraplength=600).pack(anchor="w", pady=(5, 7))
+        actions = ttk.Frame(game, style="Card.TFrame")
+        actions.pack(fill="x")
+        ttk.Button(actions, text="同步缺少的 Mod", style="Primary.TButton", command=self.join_sync).pack(side="left")
+        self.status_label(actions, self.in_progress, 455).pack(side="left", fill="both", expand=True, padx=(9, 0))
 
     def copy_field(self, parent, variable, title):
-        ttk.Label(parent, text=title, style="Muted.TLabel").pack(anchor="w", pady=(5, 2))
-        frame = ttk.Frame(parent)
+        ttk.Label(parent, text=title, style="Muted.Card.TLabel").pack(anchor="w", pady=(9, 3))
+        frame = ttk.Frame(parent, style="Card.TFrame")
         frame.pack(fill="x")
-        ttk.Entry(frame, textvariable=variable, state="readonly").pack(side="left", expand=True, fill="x")
-        ttk.Button(frame, text="复制", command=lambda: self.copy(variable.get())).pack(side="left", padx=(7, 0))
+        ttk.Entry(frame, textvariable=variable, state="readonly", width=10).pack(side="left", expand=True, fill="x")
+
+        def copy_value():
+            self.copy(variable.get())
+            button.configure(text="已复制")
+            self.root.after(1100, lambda: button.configure(text="复制"))
+
+        button = ttk.Button(frame, text="复制", width=5, command=copy_value)
+        button.pack(side="left", padx=(7, 0))
+
+        def refresh_button(*_):
+            button.state(["!disabled"] if variable.get() else ["disabled"])
+
+        variable.trace_add("write", refresh_button)
+        refresh_button()
 
     def copy(self, value):
         if value:
@@ -347,6 +531,8 @@ class Desktop:
 
     def log_text(self, text):
         self.log.configure(state="normal")
+        if self.log.tag_ranges("empty"):
+            self.log.delete("1.0", "end")
         self.log.insert("end", text + "\n")
         if int(self.log.index("end-1c").split(".")[0]) > 3000:
             self.log.delete("1.0", "300.0")
@@ -501,11 +687,21 @@ class Desktop:
                 messagebox.showinfo(APP, "局域网发现端口正被占用。好友仍可使用邀请链接或二维码。")
 
     def update_invite(self):
+        size = 164
+        self.qr_view.delete("all")
         host = self.host_ip.get().strip()
         if not self.share or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,250}", host):
             self.out_url.set("")
             self.out_mc.set("")
-            self.qr_label.configure(image="", text="开房后显示二维码", width=22, height=8)
+            self.qr = None
+            for x, y, dx, dy in ((35, 35, 1, 1), (129, 35, -1, 1), (35, 129, 1, -1), (129, 129, -1, -1)):
+                self.qr_view.create_line(x, y + 19 * dy, x, y, x + 19 * dx, y, fill=LINE, width=3)
+            for x, y in ((61, 61), (87, 61), (61, 87)):
+                self.qr_view.create_rectangle(x, y, x + 16, y + 16, outline="#6f9276", width=2)
+                self.qr_view.create_rectangle(x + 6, y + 6, x + 10, y + 10, fill="#6f9276", width=0)
+            for x, y in ((87, 87), (87, 98), (98, 98)):
+                self.qr_view.create_rectangle(x, y, x + 5, y + 5, fill="#6f9276", width=0)
+            self.qr_hint.set("开房后生成二维码" if not self.share else "请在连接设置中填写有效的电脑 IP")
             return
         link = self.share.invite(host)
         self.out_url.set(link)
@@ -514,12 +710,13 @@ class Desktop:
         code = qrcode.QRCode(border=4)
         code.add_data(link)
         matrix = code.get_matrix()
-        scale = min(4, 180 // len(matrix))
+        scale = min(4, size // len(matrix))
         width = len(matrix) * scale
         pixels = b"".join(b"".join((b"\x12\x1e\x2a" if cell else b"\xff\xff\xff") * scale
                                   for cell in row) * scale for row in matrix)
         self.qr = tk.PhotoImage(data=f"P6\n{width} {width}\n255\n".encode("ascii") + pixels, format="PPM")
-        self.qr_label.configure(image=self.qr, text="", width=self.qr.width(), height=self.qr.height(), padx=0, pady=0)
+        self.qr_view.create_image(size // 2, size // 2, image=self.qr)
+        self.qr_hint.set("手机可以扫码加入")
 
     def server_finished(self):
         self.server = None
