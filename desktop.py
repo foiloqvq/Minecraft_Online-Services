@@ -4,6 +4,7 @@ import queue
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -22,6 +23,39 @@ BG, CARD, FIELD = "#111e2a", "#1c2d3b", "#142430"
 TEXT, MUTED, GREEN = "#edf5f2", "#aabfc8", "#a8ecc0"
 FONT = "Microsoft YaHei UI"
 SETTINGS = DATA / "settings.json"
+ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent / "docs"))
+ICON = ASSETS / "favicon.ico"
+RELEASES = "https://github.com/foiloqvq/Minecraft_Online-Services/releases"
+
+
+def create_desktop_shortcut(executable, icon, arguments=""):
+    script = """
+    $ErrorActionPreference = 'Stop'
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+    if (-not $desktop) { throw 'Windows desktop folder is unavailable.' }
+    $path = Join-Path $desktop '方块联机.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($path)
+    if ((Test-Path -LiteralPath $path) -and $shortcut.TargetPath -ne $env:BLOCKLINK_SHORTCUT_TARGET) {
+        throw 'An existing shortcut named 方块联机 points to another file.'
+    }
+    $shortcut.TargetPath = $env:BLOCKLINK_SHORTCUT_TARGET
+    $shortcut.Arguments = [string]$env:BLOCKLINK_SHORTCUT_ARGS
+    $shortcut.WorkingDirectory = Split-Path -Parent $env:BLOCKLINK_SHORTCUT_TARGET
+    $shortcut.IconLocation = $env:BLOCKLINK_SHORTCUT_ICON + ',0'
+    $shortcut.Description = '方块联机 · 大肥龙'
+    $shortcut.Save()
+    Write-Output $path
+    """
+    env = dict(os.environ, BLOCKLINK_SHORTCUT_TARGET=str(executable),
+               BLOCKLINK_SHORTCUT_ICON=str(icon), BLOCKLINK_SHORTCUT_ARGS=arguments)
+    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]
+    result = subprocess.run(command, env=env, capture_output=True, encoding="utf-8",
+                            errors="replace", timeout=12, creationflags=subprocess.CREATE_NO_WINDOW)
+    if result.returncode:
+        raise ValueError(f"Windows 未能保存快捷方式。\n{result.stderr.strip()}")
+    return result.stdout.strip()
 
 
 def create_room_path(version, loader):
@@ -86,6 +120,8 @@ class Desktop:
         self.qr = None
         self.log_file = DATA / "blocklink.log"
         self.root.title(APP + " · Minecraft Java")
+        if ICON.is_file():
+            self.root.iconbitmap(default=str(ICON))
         self.root.configure(background=BG)
         self.root.geometry("900x790")
         self.root.minsize(800, 735)
@@ -101,12 +137,15 @@ class Desktop:
         self.tabs.pack(expand=True, fill="both", padx=24, pady=(0, 22))
         self.host_tab = ttk.Frame(self.tabs, padding=15)
         self.join_tab = ttk.Frame(self.tabs, padding=15)
+        self.download_tab = ttk.Frame(self.tabs, padding=15)
         self.log_tab = ttk.Frame(self.tabs, padding=15)
         self.tabs.add(self.host_tab, text="开房")
         self.tabs.add(self.join_tab, text="加入房间")
+        self.tabs.add(self.download_tab, text="快速下载")
         self.tabs.add(self.log_tab, text="运行日志")
         self.make_host()
         self.make_join()
+        self.make_downloads()
         self.log = tk.Text(self.log_tab, bg=FIELD, fg=TEXT, relief="flat", wrap="word",
                            font=("Consolas", 10), padx=10, pady=10, state="disabled")
         bar = ttk.Scrollbar(self.log_tab, orient="vertical", command=self.log.yview)
@@ -114,6 +153,39 @@ class Desktop:
         bar.pack(side="right", fill="y")
         self.log.pack(expand=True, fill="both")
         self.root.after(60, self.pump)
+
+    def make_downloads(self):
+        tab = self.download_tab
+        ttk.Label(tab, text="客户端下载", style="Heading.TLabel").pack(anchor="w")
+        row = ttk.Frame(tab)
+        row.pack(fill="x", pady=(8, 0))
+        for label, asset in (("下载 Windows 版", "BlockLink.exe"), ("下载 Android 版", "BlockLink-Android.apk")):
+            ttk.Button(row, text=label, style="Primary.TButton",
+                       command=lambda name=asset: webbrowser.open(f"{RELEASES}/latest/download/{name}")).pack(side="left", padx=(0, 8))
+        ttk.Button(row, text="版本记录", command=lambda: webbrowser.open(RELEASES)).pack(side="left")
+        ttk.Separator(tab).pack(fill="x", pady=17)
+        self.shortcut_button = ttk.Button(tab, text="添加到电脑桌面", command=self.add_desktop_icon)
+        self.shortcut_button.pack(anchor="w")
+        self.shortcut_status = tk.StringVar()
+        ttk.Label(tab, textvariable=self.shortcut_status, style="Status.TLabel", wraplength=745).pack(anchor="w", pady=(8, 0))
+
+    def add_desktop_icon(self):
+        executable = Path(sys.executable).resolve()
+        arguments = ""
+        if getattr(sys, "frozen", False):
+            icon = executable
+        else:
+            gui = executable.with_name("pythonw.exe")
+            if gui.is_file():
+                executable = gui
+            icon = ICON
+            arguments = subprocess.list2cmdline([str(Path(__file__).resolve())])
+        self.shortcut_button.state(["disabled"])
+        self.shortcut_status.set("正在创建快捷方式…")
+        self.run_job(lambda: create_desktop_shortcut(executable, icon, arguments),
+                     lambda location: self.shortcut_status.set(f"已添加到电脑桌面。\n{location}"),
+                     self.shortcut_status.set,
+                     lambda: self.shortcut_button.state(["!disabled"]))
 
     def setup_style(self):
         style = ttk.Style()

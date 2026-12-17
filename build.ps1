@@ -101,7 +101,7 @@ Push-Location $root
 try {
     Run-Tool python.exe @('-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed', '--name', 'BlockLink',
         '--distpath', $release, '--icon', (Join-Path $root 'docs\favicon.ico'),
-        '--add-data', "$apk;.", (Join-Path $root 'desktop.py'))
+        '--add-data', "$apk;.", '--add-data', "$(Join-Path $root 'docs\favicon.ico');.", (Join-Path $root 'desktop.py'))
 } finally {
     Pop-Location
 }

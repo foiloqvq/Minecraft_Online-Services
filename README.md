@@ -4,8 +4,13 @@
 
 开发者 · **大肥龙**
 
-- [网页版](https://foiloqvq.github.io/Minecraft_Online-Services/)提供软件下载以及房间邀请入口。
-- [GitHub Releases](https://github.com/foiloqvq/Minecraft_Online-Services/releases)提供 Windows EXE 和 Android APK。
+## 快速下载
+
+**[↓ 下载 Windows 版（EXE）](https://github.com/foiloqvq/Minecraft_Online-Services/releases/latest/download/BlockLink.exe)**　**[↓ 下载 Android 版（APK）](https://github.com/foiloqvq/Minecraft_Online-Services/releases/latest/download/BlockLink-Android.apk)**
+
+[网页版](https://foiloqvq.github.io/Minecraft_Online-Services/)提供下载和房间邀请入口。[版本记录](https://github.com/foiloqvq/Minecraft_Online-Services/releases)可查看历次发布。
+
+Windows 版可从「快速下载」页添加桌面快捷方式。Android 安装后，应用列表里会显示方块联机图标。在支持固定快捷方式的手机上，也可以在应用内点「添加到手机桌面」。
 
 ## 同一个 Wi-Fi 或局域网
 

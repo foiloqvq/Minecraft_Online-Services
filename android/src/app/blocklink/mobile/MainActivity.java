@@ -2,15 +2,20 @@ package app.blocklink.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.inputmethod.InputMethodManager;
@@ -50,6 +55,8 @@ public final class MainActivity extends Activity {
     private static final int SCAN = 11;
     private static final int DIRECTORY = 12;
     private static final int ZIP = 13;
+    private static final String DOWNLOADS = "https://github.com/foiloqvq/Minecraft_Online-Services/releases/latest/download/";
+    private static final String HOME_SHORTCUT = "open-blocklink";
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<Button> controls = new ArrayList<>();
     private SharedPreferences preferences;
@@ -113,6 +120,13 @@ public final class MainActivity extends Activity {
         zipButton = button(files, "导出 Mod 压缩包", false, this::confirmZip);
         label(files, "如果系统无法打开启动器目录，可先导出压缩包，再用启动器支持的文件管理方式导入。", 13, MUTED, false);
         progress = label(page, "", 15, GREEN, false);
+
+        LinearLayout downloads = card(page);
+        label(downloads, "快速下载", 18, TEXT, true);
+        LinearLayout downloadRow = horizontal(downloads);
+        button(downloadRow, "下载 Windows 版", false, () -> openDownload("BlockLink.exe"));
+        button(downloadRow, "下载 Android 版", false, () -> openDownload("BlockLink-Android.apk"));
+        button(downloads, "添加到手机桌面", false, this::pinHomeShortcut);
         label(page, "开发者 · 大肥龙", 13, MUTED, false);
 
         String saved = preferences.getString("tree", "");
@@ -122,6 +136,39 @@ public final class MainActivity extends Activity {
         }
         updateButtons();
         page.requestFocus();
+    }
+
+    private void openDownload(String asset) {
+        Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(DOWNLOADS + asset));
+        try {
+            startActivity(browser);
+        } catch (ActivityNotFoundException error) {
+            Toast.makeText(this, "请在浏览器打开方块联机的 GitHub 发布页。", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void pinHomeShortcut() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ShortcutManager shortcuts = getSystemService(ShortcutManager.class);
+            if (shortcuts != null && shortcuts.isRequestPinShortcutSupported()) {
+                for (ShortcutInfo shortcut : shortcuts.getPinnedShortcuts()) {
+                    if (HOME_SHORTCUT.equals(shortcut.getId())) {
+                        Toast.makeText(this, "手机桌面已有方块联机快捷方式。", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+                Intent launch = new Intent(this, MainActivity.class).setAction(Intent.ACTION_VIEW);
+                ShortcutInfo shortcut = new ShortcutInfo.Builder(this, HOME_SHORTCUT)
+                    .setShortLabel("方块联机")
+                    .setIcon(Icon.createWithResource(this, getApplicationInfo().icon))
+                    .setIntent(launch)
+                    .build();
+                if (shortcuts.requestPinShortcut(shortcut, null)) {
+                    return;
+                }
+            }
+        }
+        Toast.makeText(this, "可在应用列表长按「方块联机」，查看是否能添加到桌面。", Toast.LENGTH_LONG).show();
     }
 
     private LinearLayout column() {
