@@ -224,7 +224,7 @@ public final class ModManagerActivity extends Activity {
             tree = selected;
             instance = null;
             target.setText("已授权 · " + name);
-            preferences.edit().putString("tree", tree.toString()).remove("instance")
+            preferences.edit().putString("tree", tree.toString()).remove("instance").remove("instance_id")
                 .putString("tree_name", target.getText().toString()).apply();
             applyFilters(name);
             refresh();
@@ -238,8 +238,15 @@ public final class ModManagerActivity extends Activity {
             Storage.GameInstance chosen = instances.get(index);
             instance = chosen.uri;
             target.setText("当前实例 · " + chosen.label);
-            preferences.edit().putString("instance", instance.toString()).putString("tree_name", target.getText().toString()).apply();
+            preferences.edit().putString("instance", instance.toString()).putString("instance_id", chosen.id.toString())
+                .putString("tree_name", target.getText().toString()).apply();
             applyFilters(chosen.label);
+            if (chosen.version.known()) {
+                game.setText(chosen.version.minecraft);
+                for (int i = 0; i < LOADERS.length; i++) {
+                    if (LOADERS[i].equals(chosen.version.loader)) loader.setSelection(i);
+                }
+            }
             refresh();
         }).setNegativeButton("取消", null).show();
     }

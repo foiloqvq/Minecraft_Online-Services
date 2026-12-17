@@ -73,11 +73,15 @@ public final class MainActivity extends Activity {
     private Uri pendingPack;
     private Uri tree;
     private Uri instance;
+    private Uri instanceId;
+    private boolean versionReady;
+    private boolean checkingVersion;
     private EditText invite;
     private TextView roomInfo;
     private TextView targetInfo;
     private TextView progress;
     private TextView modStatus;
+    private TextView versionStatus;
     private Button nearbyButton;
     private Button instanceButton;
     private Button modDetails;
@@ -140,6 +144,7 @@ public final class MainActivity extends Activity {
         LinearLayout files = card(page);
         label(files, "同步到游戏目录", 18, TEXT, true);
         targetInfo = label(files, "选择启动器的 .minecraft 目录，或当前版本的 mods 文件夹。", 14, MUTED, false);
+        versionStatus = label(files, "", 14, GREEN, false);
         LinearLayout locations = horizontal(files);
         button(locations, "选择文件夹", false, this::chooseDirectory);
         instanceButton = button(locations, "游戏版本", false, this::chooseInstance);
@@ -147,8 +152,7 @@ public final class MainActivity extends Activity {
         LinearLayout scan = horizontal(files);
         modDetails = button(scan, "检查 Mod 清单", true, this::showModDetails);
         button(scan, "重扫版本与 Mod", false, () -> {
-            refreshInstances();
-            refreshModScan();
+            refreshInstanceAndMods();
         });
         syncButton = button(files, "下载并同步缺少的 Mod", true, this::confirmSync);
         importButton = button(files, "把房间整合包导入启动器", false, this::confirmImport);
@@ -175,13 +179,14 @@ public final class MainActivity extends Activity {
         String selected = preferences.getString("instance", "");
         tree = saved.isEmpty() ? null : Uri.parse(saved);
         instance = selected.isEmpty() ? null : Uri.parse(selected);
+        String identifier = preferences.getString("instance_id", "");
+        instanceId = identifier.isEmpty() ? null : Uri.parse(identifier);
         if (tree != null) {
             targetInfo.setText(preferences.getString("tree_name", "已授权游戏目录"));
         }
         foreground = true;
         discover();
-        refreshInstances();
-        refreshModScan();
+        refreshInstanceAndMods();
     }
 
     @Override
@@ -369,7 +374,7 @@ public final class MainActivity extends Activity {
         importButton.setEnabled(!busy && room != null);
         instanceButton.setEnabled(!busy && !instances.isEmpty());
         modDetails.setEnabled(!busy && modScan != null);
-        syncButton.setEnabled(!busy && room != null && modScan != null &&
+        syncButton.setEnabled(!busy && room != null && versionReady && modScan != null &&
                               !modScan.missing.isEmpty() && modScan.conflicts.isEmpty());
     }
 
@@ -422,7 +427,7 @@ public final class MainActivity extends Activity {
             roomInfo.setText(room.name + "\nMinecraft " + room.version + " · " + room.loader + " " + room.loaderVersion +
                              "\n" + room.address + "\n" + room.mods.size() + " 个共享 Mod");
             roomInfo.setTextColor(GREEN);
-            refreshModScan();
+            refreshInstanceAndMods();
         });
     }
 
@@ -531,11 +536,20 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, DIRECTORY);
     }
 
-    private void refreshInstances() {
+    private void refreshInstanceAndMods() {
         Uri current = tree;
         if (current == null) {
+            versionReady = false;
+            versionStatus.setText(room == null ? "" : "授权 .minecraft 目录后，自动查找房间版本。");
+            refreshModScan();
             return;
         }
+        versionReady = false;
+        checkingVersion = true;
+        if (room != null) {
+            versionStatus.setText("正在识别房间对应的本地版本…");
+        }
+        updateButtons();
         worker.execute(() -> {
             try {
                 List<Storage.GameInstance> result = new Storage(this, current).gameInstances();
@@ -543,10 +557,8 @@ public final class MainActivity extends Activity {
                     if (!isDestroyed() && current.equals(tree)) {
                         instances = result;
                         instanceButton.setText("游戏版本 · " + result.size());
-                        if (instance == null && result.size() == 1) {
-                            selectInstance(result.get(0));
-                        }
-                        updateButtons();
+                        checkingVersion = false;
+                        matchRoomVersion();
                     }
                 });
             } catch (Exception error) {
@@ -554,11 +566,49 @@ public final class MainActivity extends Activity {
                     if (!isDestroyed() && current.equals(tree)) {
                         instances = new ArrayList<>();
                         instanceButton.setText("游戏版本");
+                        checkingVersion = false;
+                        versionStatus.setText("无法读取版本资料，请重新授权游戏目录。");
                         updateButtons();
                     }
                 });
             }
         });
+    }
+
+    private void matchRoomVersion() {
+        List<Storage.GameInstance> matches = new ArrayList<>();
+        if (room == null) {
+            versionStatus.setText("");
+            if (instance == null && instances.size() == 1) {
+                selectInstance(instances.get(0));
+            } else {
+                refreshModScan();
+            }
+            return;
+        }
+        for (Storage.GameInstance candidate : instances) {
+            if (candidate.version.matches(room)) {
+                if (candidate.id.equals(instanceId)) {
+                    selectInstance(candidate);
+                    return;
+                }
+                matches.add(candidate);
+            }
+        }
+        if (matches.size() == 1) {
+            selectInstance(matches.get(0));
+            return;
+        }
+        if (matches.size() > 1) {
+            versionStatus.setText("找到 " + matches.size() + " 个匹配实例，请从「游戏版本」选择。");
+        } else if (instances.isEmpty()) {
+            versionStatus.setText("当前目录无法识别版本。授权 .minecraft 目录，或导入房间整合包。");
+            // An explicitly authorized mods folder remains usable.
+            versionReady = instance == null;
+        } else {
+            versionStatus.setText("未找到匹配版本。可导入房间整合包，或手动核对「游戏版本」。");
+        }
+        refreshModScan();
     }
 
     private void chooseInstance() {
@@ -574,14 +624,21 @@ public final class MainActivity extends Activity {
 
     private void selectInstance(Storage.GameInstance chosen) {
         instance = chosen.uri;
+        instanceId = chosen.id;
         targetInfo.setText("当前实例 · " + chosen.label.substring(0, chosen.label.lastIndexOf(" · ")));
-        preferences.edit().putString("instance", instance.toString())
+        preferences.edit().putString("instance", instance.toString()).putString("instance_id", instanceId.toString())
             .putString("tree_name", targetInfo.getText().toString()).apply();
+        versionReady = room != null && (chosen.version.matches(room) || !chosen.version.known());
+        if (room != null) {
+            versionStatus.setText(!chosen.version.known() ? "此实例的版本无法核实，请按启动器中的版本确认。" :
+                (versionReady ? "版本已匹配 · Minecraft " + room.version + " / " + room.loader + " " + room.loaderVersion :
+                    "所选实例与房间版本不同，请切换实例或导入整合包。"));
+        }
         refreshModScan();
     }
 
     private void refreshModScan() {
-        if (busy) {
+        if (busy || checkingVersion) {
             return;
         }
         int generation = ++modScanGeneration;
@@ -652,6 +709,7 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmSync() {
+        if (!versionReady || checkingVersion || room == null) return;
         new AlertDialog.Builder(this).setTitle("同步 Mod")
             .setMessage("请确认房主可信，且所选文件夹就是启动器当前使用的游戏实例。")
             .setNegativeButton("取消", null)
@@ -661,8 +719,7 @@ public final class MainActivity extends Activity {
                 progress.setText("正在校验本地文件…");
                 runTask(() -> storage.sync(this, current, this::report), status -> {
                     progress.setText(status);
-                    refreshInstances();
-                    refreshModScan();
+                    refreshInstanceAndMods();
                 });
             }).show();
     }
@@ -726,13 +783,13 @@ public final class MainActivity extends Activity {
             }, name -> {
                 tree = selected;
                 instance = null;
+                instanceId = null;
                 instances = new ArrayList<>();
                 instanceButton.setText("游戏版本");
                 targetInfo.setText("已授权 · " + name);
-                preferences.edit().putString("tree", selected.toString()).remove("instance")
+                preferences.edit().putString("tree", selected.toString()).remove("instance").remove("instance_id")
                     .putString("tree_name", targetInfo.getText().toString()).apply();
-                refreshInstances();
-                refreshModScan();
+                refreshInstanceAndMods();
             });
         } else if (request == ZIP && data.getData() != null && room != null) {
             Uri target = data.getData();

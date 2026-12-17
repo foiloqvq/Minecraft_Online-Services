@@ -12,6 +12,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -55,12 +56,16 @@ final class Storage {
     private final Uri instance;
 
     static final class GameInstance {
+        final Uri id;
         final String label;
         final Uri uri;
+        final GameVersion version;
 
-        GameInstance(String label, Uri uri) {
+        GameInstance(Uri id, String label, Uri uri, GameVersion version) {
+            this.id = id;
             this.label = label;
             this.uri = uri;
+            this.version = version;
         }
     }
 
@@ -124,6 +129,11 @@ final class Storage {
         List<GameInstance> found = new ArrayList<>();
         for (Entry base : roots) {
             Map<String, Entry> baseFiles = entries(base.uri);
+            Entry standalone = baseFiles.get(Room.key(base.name + ".json"));
+            if (standalone != null && !standalone.directory) {
+                found.add(new GameInstance(base.uri, base.name + " · 版本目录 · " + modCount(baseFiles) + " 个 Mod",
+                    base.uri, readVersion(standalone.uri)));
+            }
             Entry versions = baseFiles.get("versions");
             if (versions == null || !versions.directory) {
                 continue;
@@ -134,18 +144,38 @@ final class Storage {
                     continue;
                 }
                 Map<String, Entry> files = entries(version.uri);
-                if (!files.containsKey(Room.key(version.name + ".json"))) {
+                Entry metadata = files.get(Room.key(version.name + ".json"));
+                if (metadata == null || metadata.directory) {
                     continue;
                 }
                 boolean isolated = files.containsKey("mods") || files.containsKey("saves") ||
                     files.containsKey("options.txt") || files.containsKey("config") || files.containsKey("logs");
                 int count = isolated ? modCount(files) : sharedCount;
-                found.add(new GameInstance(version.name + (isolated ? " · 版本目录" : " · 共用目录") + " · " + count + " 个 Mod",
-                    isolated ? version.uri : base.uri));
+                found.add(new GameInstance(version.uri, version.name + (isolated ? " · 版本目录" : " · 共用目录") + " · " + count + " 个 Mod",
+                    isolated ? version.uri : base.uri, readVersion(metadata.uri)));
             }
         }
         found.sort(Comparator.comparing(item -> item.label, String.CASE_INSENSITIVE_ORDER));
         return found;
+    }
+
+    private GameVersion readVersion(Uri uri) {
+        try (InputStream input = resolver.openInputStream(uri); ByteArrayOutputStream data = new ByteArrayOutputStream()) {
+            if (input != null) {
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (data.size() + count > 2 * 1024 * 1024) break;
+                    data.write(buffer, 0, count);
+                }
+                if (count == -1) {
+                    return GameVersion.from(new JSONObject(new String(data.toByteArray(), StandardCharsets.UTF_8)));
+                }
+            }
+        } catch (IOException | org.json.JSONException ignored) {
+            // A damaged version file can still be selected manually.
+        }
+        return new GameVersion("", "", "");
     }
 
     private int modCount(Map<String, Entry> folder) throws Exception {
