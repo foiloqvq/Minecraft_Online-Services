@@ -77,12 +77,13 @@ def loader_build(version, loader, requested):
     return choices[0]
 
 
-def java_major(executable):
+def java_major_64(executable):
     try:
-        result = subprocess.run([str(executable), "-version"], stdout=subprocess.PIPE,
+        result = subprocess.run([str(executable), "-XshowSettings:properties", "-version"], stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, creationflags=HIDDEN, timeout=8)
         match = re.search(rb'version "(?:1\.)?(\d+)', result.stdout)
-        return int(match.group(1)) if match else None
+        width = re.search(rb"^\s*sun\.arch\.data\.model\s*=\s*64\s*$", result.stdout, re.MULTILINE)
+        return int(match.group(1)) if result.returncode == 0 and match and width else None
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -95,18 +96,20 @@ def java_for(major, update):
     if java_home := os.environ.get("JAVA_HOME"):
         candidates.insert(0, Path(java_home) / "bin" / "java.exe")
     candidates += list((Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Java").glob("*/bin/java.exe"))
+    minecraft = Path(os.environ.get("APPDATA", Path.home())) / ".minecraft"
+    candidates += list((minecraft / "runtime").glob("**/bin/java.exe"))
     for exe in candidates:
-        if java_major(exe) == major:
+        if java_major_64(exe) == major:
             return exe
 
-    update(f"正在下载 Java {major}。首次开服需要联网。")
-    query = urllib.parse.urlencode({"java_version": major, "os": "windows", "arch": "x86",
-                                    "hw_bitness": 64, "archive_type": "zip", "java_package_type": "jre",
+    update(f"正在下载 64 位 Java {major}。首次开服需要联网。")
+    query = urllib.parse.urlencode({"java_version": major, "os": "windows", "arch": "x86_64",
+                                    "archive_type": "zip", "java_package_type": "jre",
                                     "availability_types": "CA", "javafx_bundled": "false", "latest": "true"})
     packages = get_json("https://api.azul.com/metadata/v1/zulu/packages/?" + query)
-    if not packages:
+    package = next((item for item in packages if item.get("download_url", "").endswith("-win_x64.zip")), None)
+    if not package:
         raise ValueError(f"找不到 Java {major} 的 Windows x64 运行时，请安装对应版本再重试。")
-    package = packages[0]
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination) as temporary:
         stage = Path(temporary)
@@ -119,7 +122,7 @@ def java_for(major, update):
                     raise ValueError("Java 压缩包路径校验失败。")
             source.extractall(stage)
         executable = next(stage.glob("*/bin/java.exe"), None)
-        if not executable or java_major(executable) != major:
+        if not executable or java_major_64(executable) != major:
             raise ValueError("下载的 Java 运行时校验失败。")
         extracted = executable.parent.parent
         installed = destination / extracted.name
@@ -232,15 +235,23 @@ class MinecraftServer:
                                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                                 encoding="utf-8", errors="replace", creationflags=HIDDEN)
             announced = False
+            heap_error = False
             with self.process:
                 for line in self.process.stdout:
                     self.update(line.rstrip())
+                    if "Could not reserve enough space" in line:
+                        heap_error = True
                     if not announced and re.search(r'Done \([^)]+\)! For help', line) and not self.stopping.is_set():
                         announced = True
                         self.ready(build)
                 code = self.process.wait()
             if not self.stopping.is_set():
-                self.update(f"服务器已退出，代码 {code}。")
+                if heap_error:
+                    self.update(f"开服失败：Java 无法分配 {memory} MiB 内存。请在「连接设置」调低服务器内存后重试。")
+                elif code and not announced:
+                    self.update(f"开服失败：服务器在启动完成前退出，代码 {code}。请查看运行日志。")
+                else:
+                    self.update(f"服务器已退出，代码 {code}。")
         except Exception as error:
             self.update(f"开服失败：{error}")
         finally:

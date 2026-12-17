@@ -31,7 +31,7 @@ ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 ICON = ASSETS / ("favicon.ico" if getattr(sys, "frozen", False) else "docs/favicon.ico")
 MARK = ASSETS / ("desktop-mark.png" if getattr(sys, "frozen", False) else "assets/desktop-mark.png")
 RELEASES = "https://github.com/foiloqvq/Minecraft_Online-Services/releases"
-DESKTOP_VERSION = "1.4.2"
+DESKTOP_VERSION = "1.4.3"
 
 
 def create_desktop_shortcut(executable, icon, arguments=""):
