@@ -29,7 +29,7 @@ ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 ICON = ASSETS / ("favicon.ico" if getattr(sys, "frozen", False) else "docs/favicon.ico")
 MARK = ASSETS / ("desktop-mark.png" if getattr(sys, "frozen", False) else "assets/desktop-mark.png")
 RELEASES = "https://github.com/foiloqvq/Minecraft_Online-Services/releases"
-DESKTOP_VERSION = "1.3.0"
+DESKTOP_VERSION = "1.3.1"
 
 
 def create_desktop_shortcut(executable, icon, arguments=""):
@@ -313,6 +313,7 @@ class Desktop:
                         bordercolor=LINE, lightcolor=LINE, darkcolor=LINE, focuscolor=BG)
         style.configure("Title.TLabel", font=(FONT, 25, "bold"))
         style.configure("Muted.TLabel", foreground=MUTED)
+        style.configure("Hint.TLabel", background=FIELD, foreground="#8fa497", font=(FONT, 9))
         style.configure("Card.TFrame", background=CARD)
         style.configure("Card.TLabel", background=CARD)
         style.configure("Heading.Card.TLabel", font=(FONT, 13, "bold"))
@@ -363,9 +364,10 @@ class Desktop:
         self.memory = self.variable("memory", 3072)
         ips = local_ips()
         self.host_ip = tk.StringVar(value=ips[0] if ips else "127.0.0.1")
-        self.connection_fields = [("游戏端口", self.game_port, None), ("共享端口", self.share_port, None),
-                                  ("服务器内存（MiB）", self.memory, None),
-                                  ("邀请使用的电脑 IP", self.host_ip, ips + ["127.0.0.1"])]
+        self.connection_fields = [("游戏端口", self.game_port, None, "例如 25565"),
+                                  ("共享端口", self.share_port, None, "例如 37655"),
+                                  ("服务器内存（MiB）", self.memory, None, "例如 3072"),
+                                  ("邀请使用的电脑 IP", self.host_ip, ips + ["127.0.0.1"], "例如 192.168.1.20")]
         self.eula = tk.BooleanVar(value=self.settings.get("accepted", False))
         self.public = tk.BooleanVar(value=False)
         self.out_url = tk.StringVar()
@@ -383,8 +385,10 @@ class Desktop:
         ttk.Label(toolbar, text="房间设置", style="Heading.Card.TLabel").pack(side="left")
         ttk.Button(toolbar, text="连接设置", style="Compact.TButton", command=self.show_connection_settings).pack(side="right")
         self.host_inputs = self.form_fields(settings, [
-            ("房间名", self.name, None), ("游戏版本", self.version, None),
-            ("加载器", self.loader, LOADERS), ("加载器版本（可留空）", self.build, None),
+            ("房间名", self.name, None, "例如 周末生存服"),
+            ("游戏版本", self.version, None, "例如 1.21.1"),
+            ("加载器", self.loader, LOADERS, "选择 Fabric、Forge 等"),
+            ("加载器版本（可留空）", self.build, None, "例如 0.20.1，留空自动选择"),
         ])
 
         mods = ttk.Frame(left, style="Card.TFrame", padding=(15, 11))
@@ -429,8 +433,8 @@ class Desktop:
         self.qr_view.pack(pady=(13, 7))
         self.qr_hint = tk.StringVar()
         ttk.Label(invite, textvariable=self.qr_hint, style="Muted.Card.TLabel").pack()
-        self.copy_field(invite, self.out_url, "邀请链接 · 同步 Mod")
-        self.copy_field(invite, self.out_mc, "游戏地址 · 多人游戏")
+        self.copy_field(invite, self.out_url, "邀请链接 · 同步 Mod", "开房后生成邀请链接")
+        self.copy_field(invite, self.out_mc, "游戏地址 · 多人游戏", "开房后显示游戏地址")
         self.host_ip.trace_add("write", lambda *_: self.update_invite())
         self.update_invite()
 
@@ -438,7 +442,7 @@ class Desktop:
         form = ttk.Frame(parent, style="Card.TFrame")
         form.pack(fill="x")
         controls = []
-        for index, (label, value, choices) in enumerate(fields):
+        for index, (label, value, choices, hint) in enumerate(fields):
             column = index % 2
             form.columnconfigure(column, weight=1, uniform="field")
             cell = ttk.Frame(form, style="Card.TFrame")
@@ -451,6 +455,7 @@ class Desktop:
             else:
                 widget = ttk.Combobox(cell, textvariable=value, values=choices, width=12, state=normal)
             widget.pack(fill="x")
+            self.input_hint(widget, value, hint)
             controls.append((widget, normal))
         return controls
 
@@ -493,16 +498,21 @@ class Desktop:
         ttk.Label(room, text="房主的邀请链接", style="Muted.Card.TLabel").pack(anchor="w", pady=(6, 3))
         invitation = ttk.Frame(room, style="Card.TFrame")
         invitation.pack(fill="x")
-        ttk.Entry(invitation, textvariable=self.in_url).pack(side="left", expand=True, fill="x")
+        invitation_link = ttk.Entry(invitation, textvariable=self.in_url)
+        invitation_link.pack(side="left", expand=True, fill="x")
+        self.input_hint(invitation_link, self.in_url, "例如 http://192.168.1.20:37655/r/…")
         ttk.Button(invitation, text="读取邀请", style="Primary.TButton",
                    command=lambda: self.load_invite(self.in_url.get())).pack(side="left", padx=(8, 0))
         ttk.Button(invitation, text="刷新房间", command=lambda: self.scan_network(manual=True)).pack(side="left", padx=(8, 0))
         ttk.Label(room, textvariable=self.discovery_status, style="Muted.Card.TLabel").pack(anchor="w", pady=(7, 3))
-        self.room_list = ttk.Combobox(room, state="readonly", postcommand=self.update_room_choices)
+        nearby_room = tk.StringVar()
+        self.room_list = ttk.Combobox(room, state="readonly", textvariable=nearby_room,
+                                      postcommand=self.update_room_choices)
         self.room_list.bind("<<ComboboxSelected>>", self.select_room)
         self.room_list.pack(fill="x")
+        self.input_hint(self.room_list, nearby_room, "从下拉列表选择已发现的房间")
         self.status_label(room, self.in_info, 660).pack(anchor="w", fill="x", pady=(6, 0))
-        self.copy_field(room, self.in_mc, "游戏地址")
+        self.copy_field(room, self.in_mc, "游戏地址", "读取邀请后显示，例如 192.168.1.20:25565")
 
         game = ttk.Frame(self.join_tab, style="Card.TFrame", padding=(16, 9))
         game.pack(fill="x", pady=(8, 0))
@@ -510,13 +520,17 @@ class Desktop:
         ttk.Label(game, text="同步目标目录", style="Muted.Card.TLabel").pack(anchor="w", pady=(6, 3))
         path_frame = ttk.Frame(game, style="Card.TFrame")
         path_frame.pack(fill="x")
-        ttk.Entry(path_frame, textvariable=self.in_path).pack(side="left", expand=True, fill="x")
+        path_entry = ttk.Entry(path_frame, textvariable=self.in_path)
+        path_entry.pack(side="left", expand=True, fill="x")
+        self.input_hint(path_entry, self.in_path, r"例如 D:\游戏\PCL\.minecraft")
         ttk.Button(path_frame, text="选择游戏目录", command=self.pick_join).pack(side="left", padx=(8, 0))
         ttk.Button(path_frame, text="添加启动器目录", command=self.pick_instance_root).pack(side="left", padx=(8, 0))
         ttk.Label(game, text="扫描到的游戏实例", style="Muted.Card.TLabel").pack(anchor="w", pady=(6, 3))
-        self.instance_list = ttk.Combobox(game, state="readonly")
+        game_instance = tk.StringVar()
+        self.instance_list = ttk.Combobox(game, state="readonly", textvariable=game_instance)
         self.instance_list.bind("<<ComboboxSelected>>", self.select_instance)
         self.instance_list.pack(fill="x")
+        self.input_hint(self.instance_list, game_instance, "选择已安装版本，例如 Fabric 1.21.1")
         self.instances = []
         ttk.Label(game, textvariable=self.mod_status, style="Status.Card.TLabel",
                   wraplength=650).pack(anchor="w", pady=(5, 5))
@@ -533,11 +547,39 @@ class Desktop:
         self.instance_roots = [Path(path) for path in self.settings.get("instance_roots", [])]
         self.scanning_instances = False
 
-    def copy_field(self, parent, variable, title):
+    def input_hint(self, widget, variable, text):
+        hint = ttk.Label(widget, text=text, style="Hint.TLabel", cursor="arrow")
+        combo = isinstance(widget, ttk.Combobox)
+
+        def refresh(*_):
+            editable = not (widget.instate(["readonly"]) or widget.instate(["disabled"]))
+            if variable.get() or (editable and hint.focus_get() is widget):
+                hint.place_forget()
+            else:
+                hint.place(x=9, rely=0.5, relwidth=1, width=-31 if combo else -13, anchor="w")
+
+        def focus_input(_):
+            if not widget.instate(["disabled"]):
+                widget.focus_set()
+                if combo and widget.instate(["readonly"]):
+                    widget.event_generate("<ButtonPress-1>", x=widget.winfo_width() - 6,
+                                          y=widget.winfo_height() // 2)
+            return "break"
+
+        hint.bind("<Button-1>", focus_input)
+        widget.bind("<FocusIn>", refresh, add="+")
+        widget.bind("<FocusOut>", refresh, add="+")
+        token = variable.trace_add("write", refresh)
+        widget.bind("<Destroy>", lambda _: variable.trace_remove("write", token), add="+")
+        refresh()
+
+    def copy_field(self, parent, variable, title, hint):
         ttk.Label(parent, text=title, style="Muted.Card.TLabel").pack(anchor="w", pady=(9, 3))
         frame = ttk.Frame(parent, style="Card.TFrame")
         frame.pack(fill="x")
-        ttk.Entry(frame, textvariable=variable, state="readonly", width=10).pack(side="left", expand=True, fill="x")
+        entry = ttk.Entry(frame, textvariable=variable, state="readonly", width=10)
+        entry.pack(side="left", expand=True, fill="x")
+        self.input_hint(entry, variable, hint)
 
         def copy_value():
             self.copy(variable.get())

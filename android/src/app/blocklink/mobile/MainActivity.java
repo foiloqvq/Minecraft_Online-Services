@@ -111,13 +111,14 @@ public final class MainActivity extends Activity {
         button(row, "扫描二维码", true, () -> startActivityForResult(new Intent(this, ScannerActivity.class), SCAN));
         nearbyButton = button(row, "附近房间", false, this::showNearbyRooms);
 
+        label(connection, "房间邀请链接", 13, MUTED, false);
         invite = new EditText(this);
         invite.setSingleLine(true);
         invite.setTextSize(15);
         invite.setTextColor(TEXT);
         invite.setHintTextColor(MUTED);
         invite.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        invite.setHint("粘贴电脑端的邀请链接");
+        invite.setHint("例如 http://192.168.1.20:37655/r/…");
         invite.setPadding(dp(12), dp(8), dp(12), dp(8));
         invite.setBackground(shape(BACKGROUND));
         invite.setText(preferences.getString("invite", ""));
@@ -125,16 +126,16 @@ public final class MainActivity extends Activity {
         inputParams.topMargin = dp(8);
         connection.addView(invite, inputParams);
         button(connection, "读取邀请", false, () -> load(invite.getText().toString()));
-        roomInfo = label(connection, "等待房间邀请", 15, GREEN, false);
+        roomInfo = label(connection, "扫码、选择附近房间或粘贴房主邀请。", 14, MUTED, false);
         copyServer = button(connection, "复制游戏地址", false, () -> copy(room.address));
 
         LinearLayout files = card(page);
         label(files, "同步到游戏目录", 18, TEXT, true);
-        targetInfo = label(files, "授权启动器的 .minecraft 目录，即可列出其中的版本。", 14, MUTED, false);
+        targetInfo = label(files, "选择启动器的 .minecraft 目录，或当前版本的 mods 文件夹。", 14, MUTED, false);
         LinearLayout locations = horizontal(files);
         button(locations, "选择文件夹", false, this::chooseDirectory);
         instanceButton = button(locations, "游戏版本", false, this::chooseInstance);
-        modStatus = label(files, "选择游戏版本后，自动扫描已安装的 Mod。", 14, GREEN, false);
+        modStatus = label(files, "选好版本即可扫描 Mod，例如 Fabric 1.21.1。", 14, GREEN, false);
         LinearLayout scan = horizontal(files);
         modDetails = button(scan, "扫描详情", false, this::showModDetails);
         button(scan, "重扫版本与 Mod", false, () -> {
@@ -334,7 +335,7 @@ public final class MainActivity extends Activity {
         modScan = null;
         modScanGeneration++;
         modStatus.setText("正在读取房间的 Mod 清单…");
-        roomInfo.setText("等待读取房间");
+        roomInfo.setText("正在读取房间邀请…");
         progress.setText("");
         runTask(() -> new Room(url), result -> {
             room = result;
@@ -342,6 +343,7 @@ public final class MainActivity extends Activity {
             preferences.edit().putString("invite", room.invite.toString()).apply();
             roomInfo.setText(room.name + "\nMinecraft " + room.version + " · " + room.loader + " " + room.loaderVersion +
                              "\n" + room.address + "\n" + room.mods.size() + " 个共享 Mod");
+            roomInfo.setTextColor(GREEN);
             refreshModScan();
         });
     }
@@ -508,7 +510,7 @@ public final class MainActivity extends Activity {
         modScan = null;
         updateButtons();
         if (tree == null) {
-            modStatus.setText("选择游戏版本后，自动扫描已安装的 Mod。");
+            modStatus.setText("选好版本即可扫描 Mod，例如 Fabric 1.21.1。");
             return;
         }
         modStatus.setText("正在扫描本地 Mod…");
