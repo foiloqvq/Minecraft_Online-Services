@@ -17,6 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 import qrcode
 
 from blocklink import APP, AUTHOR, DATA, RoomShare, digest, discover, get_room, json_read, json_write, local_ips, mod_files, scan_mods, sync_mods
+from mod_page import ModPage
 from server import LOADERS, MinecraftServer, VERSION
 
 
@@ -29,7 +30,7 @@ ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 ICON = ASSETS / ("favicon.ico" if getattr(sys, "frozen", False) else "docs/favicon.ico")
 MARK = ASSETS / ("desktop-mark.png" if getattr(sys, "frozen", False) else "assets/desktop-mark.png")
 RELEASES = "https://github.com/foiloqvq/Minecraft_Online-Services/releases"
-DESKTOP_VERSION = "1.3.2"
+DESKTOP_VERSION = "1.4.0"
 
 
 def create_desktop_shortcut(executable, icon, arguments=""):
@@ -221,6 +222,7 @@ class Desktop:
         self.make_navigation()
         self.make_host()
         self.make_join()
+        self.mod_page = ModPage(self, self.mods_tab, (FIELD, TEXT, HOVER), selected_mods)
         self.make_downloads()
         self.make_log()
         self.show_page(self.host_tab)
@@ -271,11 +273,13 @@ class Desktop:
         self.deck.rowconfigure(0, weight=1)
         self.host_tab = ttk.Frame(self.deck)
         self.join_tab = ttk.Frame(self.deck)
+        self.mods_tab = ttk.Frame(self.deck)
         self.download_tab = ttk.Frame(self.deck)
         self.log_tab = ttk.Frame(self.deck)
         pages = [
             (self.host_tab, "⌂    开房", "创建房间", "启动 Minecraft Java 服务器，或为已有服务器生成邀请。"),
             (self.join_tab, "↪    加入房间", "加入房间", "读取房主的邀请、同步 Mod，再从 PCL 进入多人游戏。"),
+            (self.mods_tab, "◇    Mod 管理", "Mod 管理", "检查游戏实例里的 Mod，或搜索并安装兼容的项目。"),
             (self.download_tab, "↓    快速下载", "快速下载", "获取 Windows 和 Android 安装文件。"),
             (self.log_tab, "≡    运行日志", "运行日志", "查看 Java 服务端的启动、Mod 加载和存档进度。"),
         ]
@@ -304,6 +308,9 @@ class Desktop:
         elif self.room_poll:
             self.root.after_cancel(self.room_poll)
             self.room_poll = None
+        if page is self.mods_tab:
+            self.scan_instances()
+            self.mod_page.target_changed()
 
     def make_log(self):
         panel = ttk.Frame(self.log_tab, style="Card.TFrame", padding=8)
@@ -594,7 +601,7 @@ class Desktop:
         self.sync_button = ttk.Button(actions, text="同步缺少的 Mod", style="Primary.TButton",
                                       state="disabled", command=self.join_sync)
         self.sync_button.pack(side="left")
-        self.mod_details = ttk.Button(actions, text="扫描详情", state="disabled", command=self.show_mod_details)
+        self.mod_details = ttk.Button(actions, text="检查 Mod 清单", state="disabled", command=self.show_mod_details)
         self.mod_details.pack(side="left", padx=(8, 0))
         ttk.Button(actions, text="重扫 Mod", command=self.rescan_mods).pack(side="left", padx=(8, 0))
         self.status_label(actions, self.in_progress, 340).pack(side="left", fill="both", expand=True, padx=(9, 0))
@@ -989,7 +996,7 @@ class Desktop:
                 self.mod_status.set(f"Mod 扫描   已匹配 {matched}   ·   缺少 {len(missing)}   ·   冲突 {len(conflicts)}   ·   额外 {len(extra)}")
             else:
                 self.mod_status.set(f"当前版本已安装 {len(extra)} 个 Mod。" if extra
-                                    else "此目录没有启用的 Mod，可点「扫描详情」核对路径。")
+                                    else "此目录没有启用的 Mod，可点「检查 Mod 清单」核对路径。")
             self.mod_details.state(["!disabled"])
             if missing and not conflicts:
                 self.sync_button.state(["!disabled"])
@@ -1093,6 +1100,7 @@ class Desktop:
             self.in_progress.set("未找到版本 · 可添加 PCL 目录")
         elif self.in_progress.get().startswith("未找到版本"):
             self.in_progress.set("")
+        self.mod_page.choices()
 
     def select_instance(self, _):
         index = self.instance_list.current()

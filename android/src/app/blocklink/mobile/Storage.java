@@ -8,11 +8,16 @@ import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.text.TextUtils;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -266,16 +271,68 @@ final class Storage {
         return keys;
     }
 
+    List<String> installedMods() throws Exception {
+        return scan(null).extras;
+    }
+
+    void deleteMod(String name) throws Exception {
+        Uri folder = modFolder(false);
+        Entry file = folder == null ? null : entries(folder).get(Room.key(name));
+        if (!Room.validName(name) || file == null || file.directory || !file.name.equals(name)) {
+            throw new IOException("文件已变化，请重新检查 Mod。");
+        }
+        if (!DocumentsContract.deleteDocument(resolver, file.uri)) {
+            throw new IOException("当前目录无法删除这个文件。");
+        }
+    }
+
+    void installCatalog(Context context, List<Modrinth.Asset> assets, Consumer<String> update) throws Exception {
+        Uri folder = modFolder(true);
+        Map<String, Entry> existing = entries(folder);
+        List<Modrinth.Asset> missing = new ArrayList<>();
+        for (Modrinth.Asset asset : assets) {
+            Entry present = existing.get(Room.key(asset.name));
+            if (present == null) {
+                missing.add(asset);
+            } else if (present.directory || !asset.hash.equals(checksum(present.uri, "SHA-512"))) {
+                throw new IOException("已存在内容不同的同名文件：" + asset.name);
+            }
+        }
+        if (!missing.isEmpty()) {
+            File stage = File.createTempFile("catalog-mod-", ".part", context.getCacheDir());
+            try {
+                for (Modrinth.Asset asset : missing) {
+                    update.accept("正在安装 " + asset.name);
+                    Modrinth.download(asset, stage);
+                    if (entries(folder).containsKey(Room.key(asset.name))) {
+                        throw new IOException("安装时出现同名文件：" + asset.name);
+                    }
+                    install(folder, stage, asset.name);
+                }
+            } finally {
+                stage.delete();
+            }
+        }
+    }
+
     private String checksum(Uri file) throws Exception {
+        return checksum(file, "SHA-256");
+    }
+
+    private String checksum(Uri file, String algorithm) throws Exception {
         try (InputStream stream = resolver.openInputStream(file)) {
             if (stream == null) {
                 throw new IOException("无法读取本地 Mod。");
             }
-            return Room.sha(stream);
+            return Room.sha(stream, algorithm);
         }
     }
 
     private void install(Uri folder, File source, Room.Mod mod) throws Exception {
+        install(folder, source, mod.name);
+    }
+
+    private void install(Uri folder, File source, String filename) throws Exception {
         String name = "blocklink-" + UUID.randomUUID() + ".part";
         Uri temporary = DocumentsContract.createDocument(resolver, folder, "application/octet-stream", name);
         if (temporary == null) {
@@ -286,14 +343,14 @@ final class Storage {
             try (InputStream input = new FileInputStream(source); OutputStream output = output(resolver, temporary)) {
                 copy(input, output);
             }
-            Uri renamed = DocumentsContract.renameDocument(resolver, temporary, mod.name);
+            Uri renamed = DocumentsContract.renameDocument(resolver, temporary, filename);
             if (renamed == null) {
                 throw new IOException("所选目录不支持更名，可改用压缩包导出。");
             }
             cleanup = renamed;
             try (Cursor row = resolver.query(renamed, COLUMNS, null, null, null)) {
-                if (row == null || !row.moveToFirst() || !mod.name.equals(row.getString(1))) {
-                    throw new IOException("写入时出现同名文件：" + mod.name);
+                if (row == null || !row.moveToFirst() || !filename.equals(row.getString(1))) {
+                    throw new IOException("写入时出现同名文件：" + filename);
                 }
             }
             cleanup = null;
@@ -330,6 +387,56 @@ final class Storage {
             stage.delete();
         }
         return "已导出 " + room.mods.size() + " 个 Mod。请将压缩包里 mods 文件夹中的 JAR 导入当前游戏实例。";
+    }
+
+    static Uri modpack(Context context, Room room, Consumer<String> update) throws Exception {
+        JSONObject dependencies = new JSONObject().put("minecraft", room.version);
+        String loader = Room.key(room.loader);
+        if (!"vanilla".equals(loader)) {
+            if ("fabric".equals(loader) || "quilt".equals(loader)) {
+                loader += "-loader";
+            }
+            if (room.loaderVersion.isEmpty()) {
+                throw new IOException("房间缺少加载器版本，请让房主重新发布。");
+            }
+            dependencies.put(loader, room.loaderVersion);
+        }
+        String identifier = UUID.randomUUID().toString();
+        JSONObject manifest = new JSONObject().put("formatVersion", 1).put("game", "minecraft")
+            .put("versionId", identifier).put("name", room.name).put("files", new JSONArray())
+            .put("dependencies", dependencies);
+        File pack = new File(context.getCacheDir(), "BlockLink-" + identifier + ".mrpack");
+        File stage = File.createTempFile("blocklink-pack-", ".part", context.getCacheDir());
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(pack))) {
+            zip.setLevel(0);
+            zip.putNextEntry(new ZipEntry("modrinth.index.json"));
+            zip.write(manifest.toString().getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            int index = 0;
+            for (Room.Mod mod : room.mods) {
+                update.accept("正在准备整合包 " + (++index) + "/" + room.mods.size() + " · " + mod.name);
+                room.download(mod, stage);
+                zip.putNextEntry(new ZipEntry("overrides/mods/" + mod.name));
+                try (InputStream stream = new FileInputStream(stage)) {
+                    copy(stream, zip);
+                }
+                zip.closeEntry();
+            }
+        } catch (Exception error) {
+            pack.delete();
+            throw error;
+        } finally {
+            stage.delete();
+        }
+        return new Uri.Builder().scheme("content").authority(ModpackProvider.AUTHORITY).appendPath(pack.getName()).build();
+    }
+
+    static void saveModpack(Context context, Uri source, Uri target) throws Exception {
+        ContentResolver resolver = context.getContentResolver();
+        try (InputStream input = resolver.openInputStream(source); OutputStream output = output(resolver, target)) {
+            if (input == null) throw new IOException("整合包已失效，请重新生成。");
+            copy(input, output);
+        }
     }
 
     private static OutputStream output(ContentResolver resolver, Uri target) throws Exception {

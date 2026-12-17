@@ -1,12 +1,20 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.blocklink.mobile" android:versionCode="5" android:versionName="1.3.1">
+    package="app.blocklink.mobile" android:versionCode="6" android:versionName="1.4.0">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <queries>
+        <package android:name="com.movtery.zalithlauncher.v2" />
+        <package android:name="com.movtery.zalithlauncher" />
+        <package android:name="com.tungsten.fcl" />
+    </queries>
     <application android:label="方块联机" android:icon="@drawable/icon"
         android:usesCleartextTraffic="true" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <provider android:name=".ModpackProvider" android:authorities="app.blocklink.mobile.modpacks"
+            android:exported="false" android:grantUriPermissions="true" />
+        <activity android:name=".ModManagerActivity" android:exported="false" />
         <activity android:name=".ScannerActivity" android:screenOrientation="portrait" android:exported="false" />
         <activity android:name=".MainActivity" android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true">

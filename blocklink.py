@@ -68,7 +68,7 @@ def direct_opener(proxy=True):
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
 
-def fetch(url, path=None, checksum=None, size=None, *, peer=False, algorithm="sha256", timeout=35):
+def fetch(url, path=None, checksum=None, size=None, *, peer=False, algorithm="sha256", timeout=35, replace=True):
     request = urllib.request.Request(url, headers={"User-Agent": "BlockLink/1.0"})
     opener = direct_opener(not peer)
     with opener.open(request, timeout=timeout) as response:
@@ -91,7 +91,12 @@ def fetch(url, path=None, checksum=None, size=None, *, peer=False, algorithm="sh
                     hash_value.update(block)
             if (size is not None and written != size) or (checksum and hash_value.hexdigest() != checksum):
                 raise ValueError(f"文件校验失败：{path.name}")
-            temporary.replace(path)
+            if replace:
+                temporary.replace(path)
+            elif os.name == "nt":
+                temporary.rename(path)
+            else:
+                os.link(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
 

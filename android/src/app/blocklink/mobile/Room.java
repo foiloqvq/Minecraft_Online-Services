@@ -170,7 +170,11 @@ final class Room {
     }
 
     static String sha(InputStream stream) throws Exception {
-        MessageDigest checksum = MessageDigest.getInstance("SHA-256");
+        return sha(stream, "SHA-256");
+    }
+
+    static String sha(InputStream stream, String algorithm) throws Exception {
+        MessageDigest checksum = MessageDigest.getInstance(algorithm);
         byte[] buffer = new byte[65536];
         int count;
         while ((count = stream.read(buffer)) != -1) {

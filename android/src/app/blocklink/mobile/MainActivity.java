@@ -57,8 +57,12 @@ public final class MainActivity extends Activity {
     private static final int SCAN = 11;
     private static final int DIRECTORY = 12;
     private static final int ZIP = 13;
+    private static final int SAVE_PACK = 14;
     private static final String DOWNLOADS = "https://github.com/foiloqvq/Minecraft_Online-Services/releases/latest/download/";
     private static final String HOME_SHORTCUT = "open-blocklink";
+    private static final String[] LAUNCHER_PACKAGES = {
+        "com.movtery.zalithlauncher.v2", "com.movtery.zalithlauncher", "com.tungsten.fcl"
+    };
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService discoveryWorker = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -66,6 +70,7 @@ public final class MainActivity extends Activity {
     private final List<Button> controls = new ArrayList<>();
     private SharedPreferences preferences;
     private Room room;
+    private Uri pendingPack;
     private Uri tree;
     private Uri instance;
     private EditText invite;
@@ -79,6 +84,7 @@ public final class MainActivity extends Activity {
     private Button copyServer;
     private Button syncButton;
     private Button zipButton;
+    private Button importButton;
     private boolean busy;
     private boolean foreground;
     private boolean discovering;
@@ -104,6 +110,7 @@ public final class MainActivity extends Activity {
 
         label(page, "方块联机", 30, TEXT, true);
         label(page, "Minecraft Java · Android 同步助手", 14, MUTED, false);
+        button(page, "Mod 管理", true, this::openModManager);
 
         LinearLayout connection = card(page);
         label(connection, "加入房间", 18, TEXT, true);
@@ -128,6 +135,7 @@ public final class MainActivity extends Activity {
         button(connection, "读取邀请", false, () -> load(invite.getText().toString()));
         roomInfo = label(connection, "扫码、选择附近房间或粘贴房主邀请。", 14, MUTED, false);
         copyServer = button(connection, "复制游戏地址", false, () -> copy(room.address));
+        button(connection, "打开 Java 启动器", true, () -> chooseLauncher(null));
 
         LinearLayout files = card(page);
         label(files, "同步到游戏目录", 18, TEXT, true);
@@ -137,12 +145,13 @@ public final class MainActivity extends Activity {
         instanceButton = button(locations, "游戏版本", false, this::chooseInstance);
         modStatus = label(files, "选好版本即可扫描 Mod，例如 Fabric 1.21.1。", 14, GREEN, false);
         LinearLayout scan = horizontal(files);
-        modDetails = button(scan, "扫描详情", false, this::showModDetails);
+        modDetails = button(scan, "检查 Mod 清单", true, this::showModDetails);
         button(scan, "重扫版本与 Mod", false, () -> {
             refreshInstances();
             refreshModScan();
         });
         syncButton = button(files, "下载并同步缺少的 Mod", true, this::confirmSync);
+        importButton = button(files, "把房间整合包导入启动器", false, this::confirmImport);
         zipButton = button(files, "导出 Mod 压缩包", false, this::confirmZip);
         label(files, "如果系统无法打开启动器目录，可先导出压缩包，再用启动器支持的文件管理方式导入。", 13, MUTED, false);
         progress = label(page, "", 15, GREEN, false);
@@ -155,13 +164,6 @@ public final class MainActivity extends Activity {
         button(downloads, "添加到手机桌面", false, this::pinHomeShortcut);
         label(page, "开发者 · 大肥龙", 13, MUTED, false);
 
-        String saved = preferences.getString("tree", "");
-        if (!saved.isEmpty()) {
-            tree = Uri.parse(saved);
-            String selected = preferences.getString("instance", "");
-            instance = selected.isEmpty() ? null : Uri.parse(selected);
-            targetInfo.setText(preferences.getString("tree_name", "已授权游戏目录"));
-        }
         updateButtons();
         page.requestFocus();
     }
@@ -169,6 +171,13 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        String saved = preferences.getString("tree", "");
+        String selected = preferences.getString("instance", "");
+        tree = saved.isEmpty() ? null : Uri.parse(saved);
+        instance = selected.isEmpty() ? null : Uri.parse(selected);
+        if (tree != null) {
+            targetInfo.setText(preferences.getString("tree_name", "已授权游戏目录"));
+        }
         foreground = true;
         discover();
         refreshInstances();
@@ -189,6 +198,74 @@ public final class MainActivity extends Activity {
         } catch (ActivityNotFoundException error) {
             Toast.makeText(this, "请在浏览器打开方块联机的 GitHub 发布页。", Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void openModManager() {
+        Intent intent = new Intent(this, ModManagerActivity.class);
+        if (room != null) {
+            intent.putExtra("version", room.version).putExtra("loader", room.loader);
+        }
+        startActivity(intent);
+    }
+
+    private void chooseLauncher(Uri pack) {
+        List<Intent> launchers = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (String name : LAUNCHER_PACKAGES) {
+            Intent launch;
+            if (pack == null) {
+                launch = getPackageManager().getLaunchIntentForPackage(name);
+            } else {
+                launch = new Intent(Intent.ACTION_VIEW).setPackage(name)
+                    .setDataAndType(pack, "application/octet-stream")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                launch.setClipData(ClipData.newRawUri("BlockLink", pack));
+                if (launch.resolveActivity(getPackageManager()) == null) launch = null;
+            }
+            if (launch != null) {
+                launchers.add(launch);
+                labels.add(name.endsWith(".fcl") ? "Fold Craft Launcher" :
+                    (name.endsWith(".v2") ? "Zalith Launcher 2" : "Zalith Launcher"));
+            }
+        }
+        if (launchers.isEmpty() && pack == null) {
+            Toast.makeText(this, "请先安装支持的 Zalith Launcher 2 或 FCL。", Toast.LENGTH_LONG).show();
+            return;
+        }
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(pack == null ? "打开 Java 启动器" : "导入到启动器")
+            .setItems(labels.toArray(new CharSequence[0]), (picker, index) -> {
+                try {
+                    if (room != null) copy(room.address);
+                    startActivity(launchers.get(index));
+                } catch (ActivityNotFoundException error) {
+                    Toast.makeText(this, "启动器暂时无法打开。", Toast.LENGTH_SHORT).show();
+                }
+            }).setNegativeButton("取消", null);
+        if (pack != null) {
+            if (launchers.isEmpty()) dialog.setMessage("可保存整合包，再从启动器内选择导入。");
+            dialog.setNeutralButton("保存 .mrpack", (dismissed, index) -> {
+                pendingPack = pack;
+                Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "BlockLink.mrpack");
+                startActivityForResult(save, SAVE_PACK);
+            });
+        }
+        dialog.show();
+    }
+
+    private void confirmImport() {
+        Room current = room;
+        if (current == null) return;
+        new AlertDialog.Builder(this).setTitle("导入房间整合包")
+            .setMessage("将房间的游戏版本、加载器和 Mod 交给手机启动器。请确认房主可信。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("准备整合包", (dialog, index) -> {
+                progress.setText("正在准备房间整合包…");
+                runTask(() -> Storage.modpack(this, current, this::report), pack -> {
+                    progress.setText("整合包已生成，请选择启动器导入。");
+                    chooseLauncher(pack);
+                });
+            }).show();
     }
 
     private void pinHomeShortcut() {
@@ -289,6 +366,7 @@ public final class MainActivity extends Activity {
         }
         copyServer.setEnabled(!busy && room != null);
         zipButton.setEnabled(!busy && room != null && !room.mods.isEmpty());
+        importButton.setEnabled(!busy && room != null);
         instanceButton.setEnabled(!busy && !instances.isEmpty());
         modDetails.setEnabled(!busy && modScan != null);
         syncButton.setEnabled(!busy && room != null && modScan != null &&
@@ -615,6 +693,17 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SAVE_PACK) {
+            Uri source = pendingPack;
+            pendingPack = null;
+            if (result == RESULT_OK && source != null && data != null && data.getData() != null) {
+                runTask(() -> {
+                    Storage.saveModpack(this, source, data.getData());
+                    return "整合包已保存。可以从启动器的导入页面选取。";
+                }, progress::setText);
+            }
+            return;
+        }
         if (result != RESULT_OK || data == null) {
             return;
         }
