@@ -29,7 +29,7 @@ ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 ICON = ASSETS / ("favicon.ico" if getattr(sys, "frozen", False) else "docs/favicon.ico")
 MARK = ASSETS / ("desktop-mark.png" if getattr(sys, "frozen", False) else "assets/desktop-mark.png")
 RELEASES = "https://github.com/foiloqvq/Minecraft_Online-Services/releases"
-DESKTOP_VERSION = "1.3.1"
+DESKTOP_VERSION = "1.3.2"
 
 
 def create_desktop_shortcut(executable, icon, arguments=""):
@@ -70,23 +70,78 @@ def selected_mods(path):
     return path if path.name.casefold() == "mods" else path / "mods"
 
 
+def pcl_setting(path, key):
+    try:
+        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        name, separator, value = line.partition(":")
+        if separator and name.strip() == key:
+            return value.strip()
+    return ""
+
+
+def pcl_launcher_roots():
+    script = """
+    $ErrorActionPreference = 'Stop'
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+    $shell = New-Object -ComObject WScript.Shell
+    $folders = @(
+        [Environment]::GetFolderPath('DesktopDirectory')
+        [Environment]::GetFolderPath('CommonDesktopDirectory')
+        [Environment]::GetFolderPath('Programs')
+        [Environment]::GetFolderPath('CommonPrograms')
+    )
+    foreach ($folder in $folders) {
+        if (-not $folder) { continue }
+        Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -File -ErrorAction SilentlyContinue |
+            ForEach-Object {
+                $target = $shell.CreateShortcut($_.FullName).TargetPath
+                $name = [IO.Path]::GetFileNameWithoutExtension($target)
+                if ($name -match '^(Plain[ ._-]*Craft[ ._-]*Launcher|PCL(?:2|[ ._-]|$))' -and
+                    (Test-Path -LiteralPath $target -PathType Leaf)) {
+                    Split-Path -LiteralPath $target
+                }
+            }
+    }
+    """
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, encoding="utf-8", errors="replace", timeout=8,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return list(dict.fromkeys(Path(line.strip()) for line in result.stdout.splitlines() if line.strip()))
+
+
 def find_instances(roots):
     def installed_count(directory):
         mods = directory / "mods"
         return sum(file.is_file() and file.suffix.lower() == ".jar" for file in mods.iterdir()) if mods.is_dir() else 0
 
-    bases = set()
+    bases = {}
     for root in roots:
-        for candidate in (root, root / ".minecraft", root.parent, root.parent.parent):
+        selected = pcl_setting(root / "PCL" / "Setup.ini", "LaunchFolderSelect")
+        candidates = [root, root / ".minecraft", root.parent, root.parent.parent]
+        if selected:
+            configured = root / selected[1:].lstrip("\\/") if selected.startswith("$") else Path(selected)
+            if configured.is_absolute():
+                candidates.insert(0, configured)
+        for candidate in candidates:
             if (candidate / "versions").is_dir():
-                bases.add(candidate.resolve())
+                bases.setdefault(candidate.resolve(), None)
     found = {}
-    for base in sorted(bases):
+    for base in bases:
         common_count = installed_count(base)
         for instance in sorted((base / "versions").iterdir()):
             if not instance.is_dir() or not (instance / (instance.name + ".json")).is_file():
                 continue
-            isolated = any((instance / marker).exists() for marker in ("mods", "saves", "options.txt", "config", "logs"))
+            isolation = pcl_setting(instance / "PCL" / "Setup.ini", "VersionArgumentIndieV2").casefold()
+            if isolation in ("true", "false"):
+                isolated = isolation == "true"
+            else:
+                isolated = any((instance / marker).exists() for marker in ("mods", "saves", "options.txt", "config", "logs"))
             directory = instance if isolated else base
             mode = "版本目录" if isolated else "共用目录"
             count = installed_count(instance) if isolated else common_count
@@ -541,7 +596,7 @@ class Desktop:
         self.sync_button.pack(side="left")
         self.mod_details = ttk.Button(actions, text="扫描详情", state="disabled", command=self.show_mod_details)
         self.mod_details.pack(side="left", padx=(8, 0))
-        ttk.Button(actions, text="重扫 Mod", command=self.schedule_mod_scan).pack(side="left", padx=(8, 0))
+        ttk.Button(actions, text="重扫 Mod", command=self.rescan_mods).pack(side="left", padx=(8, 0))
         self.status_label(actions, self.in_progress, 340).pack(side="left", fill="both", expand=True, padx=(9, 0))
         self.in_path.trace_add("write", lambda *_: self.schedule_mod_scan())
         self.instance_roots = [Path(path) for path in self.settings.get("instance_roots", [])]
@@ -906,12 +961,17 @@ class Desktop:
         else:
             self.mod_status.set("选择游戏版本后，自动扫描已安装的 Mod。")
 
+    def rescan_mods(self):
+        self.scan_instances()
+        self.schedule_mod_scan()
+
     def refresh_mod_scan(self):
         self.mod_poll = None
         target = self.in_path.get().strip()
         if self.join_busy or self.scanning_mods or not target:
             return
         room = self.room
+        directory = selected_mods(Path(target))
         self.scanning_mods = True
 
         def complete(result=None, error=None):
@@ -928,12 +988,13 @@ class Desktop:
                 matched = len(room["mods"]) - len(missing) - len(conflicts)
                 self.mod_status.set(f"Mod 扫描   已匹配 {matched}   ·   缺少 {len(missing)}   ·   冲突 {len(conflicts)}   ·   额外 {len(extra)}")
             else:
-                self.mod_status.set(f"当前版本已安装 {len(extra)} 个 Mod。")
+                self.mod_status.set(f"当前版本已安装 {len(extra)} 个 Mod。" if extra
+                                    else "此目录没有启用的 Mod，可点「扫描详情」核对路径。")
             self.mod_details.state(["!disabled"])
             if missing and not conflicts:
                 self.sync_button.state(["!disabled"])
 
-        self.run_job(lambda: scan_mods(room, selected_mods(Path(target))), complete,
+        self.run_job(lambda: scan_mods(room, directory), complete,
                      lambda detail: complete(error=detail))
 
     def show_mod_details(self):
@@ -951,16 +1012,17 @@ class Desktop:
         scrollbar.pack(side="right", fill="y")
         listing.configure(yscrollcommand=scrollbar.set)
         listing.pack(fill="both", expand=True, padx=8, pady=8)
+        listing.insert("end", f"扫描目录\n{selected_mods(Path(self.in_path.get().strip()))}\n\n")
         missing_names = [item["name"] for item in missing]
         needed = set(missing_names) | set(conflicts)
         matched = [item["name"] for item in self.room["mods"] if item["name"] not in needed] if self.room else []
         sections = (("缺少", missing_names), ("同名冲突", conflicts), ("已匹配", matched),
                     ("额外" if self.room else "已安装", extras))
+        if not any(names for _, names in sections):
+            listing.insert("end", "当前目录中的 Mod 与房间清单一致。" if self.room else "此目录没有启用的 .jar 文件。")
         for label, names in sections:
             if names:
                 listing.insert("end", f"{label} {len(names)} 个\n" + "\n".join(names) + "\n\n")
-        if listing.index("end-1c") == "1.0":
-            listing.insert("end", "当前目录中的 Mod 与房间清单一致。" if self.room else "当前目录没有安装 Mod。")
         listing.configure(state="disabled")
         dialog.bind("<Escape>", lambda _: dialog.destroy())
         self.root.after_idle(self.dark_caption, dialog)
@@ -997,18 +1059,36 @@ class Desktop:
             if requested != tuple(self.instance_roots):
                 self.scan_instances()
 
-        self.run_job(lambda: find_instances(roots), self.show_instances, self.in_progress.set,
-                     finish)
+        def scan():
+            found = find_instances([*pcl_launcher_roots(), *roots])
+            populated = []
+            for path in dict.fromkeys(found.values()):
+                folder = selected_mods(path)
+                try:
+                    if mod_files(folder):
+                        populated.append(path)
+                except (OSError, ValueError):
+                    continue
+            preferred = populated[0] if len(populated) == 1 else None
+            return found, preferred
 
-    def show_instances(self, found):
+        self.run_job(scan, self.show_instances, self.in_progress.set, finish)
+
+    def show_instances(self, scan):
+        found, preferred = scan
         selection = self.instance_list.get()
         self.instances = list(found.values())
         self.instance_list.configure(values=list(found))
         if selection not in found:
             self.instance_list.set("")
-        if len(found) == 1 and not self.in_path.get().strip():
-            self.instance_list.current(0)
-            self.in_path.set(str(self.instances[0]))
+        current = self.in_path.get().strip()
+        if not current and (preferred is not None or len(self.instances) == 1):
+            self.instance_list.current(self.instances.index(preferred) if preferred is not None else 0)
+            self.select_instance(None)
+        elif selection not in found:
+            matches = [index for index, path in enumerate(self.instances) if path == Path(current)]
+            if len(matches) == 1:
+                self.instance_list.current(matches[0])
         if not found:
             self.in_progress.set("未找到版本 · 可添加 PCL 目录")
         elif self.in_progress.get().startswith("未找到版本"):
