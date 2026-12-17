@@ -17,6 +17,8 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
@@ -58,18 +60,32 @@ public final class MainActivity extends Activity {
     private static final String DOWNLOADS = "https://github.com/foiloqvq/Minecraft_Online-Services/releases/latest/download/";
     private static final String HOME_SHORTCUT = "open-blocklink";
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService discoveryWorker = Executors.newSingleThreadExecutor();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable discoveryTick = this::discover;
     private final List<Button> controls = new ArrayList<>();
     private SharedPreferences preferences;
     private Room room;
     private Uri tree;
+    private Uri instance;
     private EditText invite;
     private TextView roomInfo;
     private TextView targetInfo;
     private TextView progress;
+    private TextView modStatus;
+    private Button nearbyButton;
+    private Button instanceButton;
+    private Button modDetails;
     private Button copyServer;
     private Button syncButton;
     private Button zipButton;
     private boolean busy;
+    private boolean foreground;
+    private boolean discovering;
+    private int modScanGeneration;
+    private Storage.ModScan modScan;
+    private Map<String, String> nearbyRooms = new LinkedHashMap<>();
+    private List<Storage.GameInstance> instances = new ArrayList<>();
 
     @Override
     public void onCreate(Bundle state) {
@@ -93,7 +109,7 @@ public final class MainActivity extends Activity {
         label(connection, "加入房间", 18, TEXT, true);
         LinearLayout row = horizontal(connection);
         button(row, "扫描二维码", true, () -> startActivityForResult(new Intent(this, ScannerActivity.class), SCAN));
-        button(row, "搜索局域网", false, this::discover);
+        nearbyButton = button(row, "附近房间", false, this::showNearbyRooms);
 
         invite = new EditText(this);
         invite.setSingleLine(true);
@@ -114,8 +130,17 @@ public final class MainActivity extends Activity {
 
         LinearLayout files = card(page);
         label(files, "同步到游戏目录", 18, TEXT, true);
-        targetInfo = label(files, "选择启动器中当前实例的游戏目录或 mods 文件夹。", 14, MUTED, false);
-        button(files, "选择文件夹", false, this::chooseDirectory);
+        targetInfo = label(files, "授权启动器的 .minecraft 目录，即可列出其中的版本。", 14, MUTED, false);
+        LinearLayout locations = horizontal(files);
+        button(locations, "选择文件夹", false, this::chooseDirectory);
+        instanceButton = button(locations, "游戏版本", false, this::chooseInstance);
+        modStatus = label(files, "选择游戏版本后，自动扫描已安装的 Mod。", 14, GREEN, false);
+        LinearLayout scan = horizontal(files);
+        modDetails = button(scan, "扫描详情", false, this::showModDetails);
+        button(scan, "重扫版本与 Mod", false, () -> {
+            refreshInstances();
+            refreshModScan();
+        });
         syncButton = button(files, "下载并同步缺少的 Mod", true, this::confirmSync);
         zipButton = button(files, "导出 Mod 压缩包", false, this::confirmZip);
         label(files, "如果系统无法打开启动器目录，可先导出压缩包，再用启动器支持的文件管理方式导入。", 13, MUTED, false);
@@ -132,10 +157,28 @@ public final class MainActivity extends Activity {
         String saved = preferences.getString("tree", "");
         if (!saved.isEmpty()) {
             tree = Uri.parse(saved);
+            String selected = preferences.getString("instance", "");
+            instance = selected.isEmpty() ? null : Uri.parse(selected);
             targetInfo.setText(preferences.getString("tree_name", "已授权游戏目录"));
         }
         updateButtons();
         page.requestFocus();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        foreground = true;
+        discover();
+        refreshInstances();
+        refreshModScan();
+    }
+
+    @Override
+    protected void onPause() {
+        foreground = false;
+        handler.removeCallbacks(discoveryTick);
+        super.onPause();
     }
 
     private void openDownload(String asset) {
@@ -245,7 +288,10 @@ public final class MainActivity extends Activity {
         }
         copyServer.setEnabled(!busy && room != null);
         zipButton.setEnabled(!busy && room != null && !room.mods.isEmpty());
-        syncButton.setEnabled(!busy && room != null && tree != null && !room.mods.isEmpty());
+        instanceButton.setEnabled(!busy && !instances.isEmpty());
+        modDetails.setEnabled(!busy && modScan != null);
+        syncButton.setEnabled(!busy && room != null && modScan != null &&
+                              !modScan.missing.isEmpty() && modScan.conflicts.isEmpty());
     }
 
     private interface Task<T> {
@@ -276,6 +322,7 @@ public final class MainActivity extends Activity {
                     progress.setText(message == null ? "操作未完成，请重新确认连接和文件夹。" : message);
                     new AlertDialog.Builder(this).setTitle("操作未完成").setMessage(progress.getText())
                         .setPositiveButton("好", null).show();
+                    refreshModScan();
                 });
             }
         });
@@ -284,6 +331,9 @@ public final class MainActivity extends Activity {
     private void load(String url) {
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(invite.getWindowToken(), 0);
         room = null;
+        modScan = null;
+        modScanGeneration++;
+        modStatus.setText("正在读取房间的 Mod 清单…");
         roomInfo.setText("等待读取房间");
         progress.setText("");
         runTask(() -> new Room(url), result -> {
@@ -292,31 +342,60 @@ public final class MainActivity extends Activity {
             preferences.edit().putString("invite", room.invite.toString()).apply();
             roomInfo.setText(room.name + "\nMinecraft " + room.version + " · " + room.loader + " " + room.loaderVersion +
                              "\n" + room.address + "\n" + room.mods.size() + " 个共享 Mod");
+            refreshModScan();
         });
     }
 
     private void discover() {
-        progress.setText("正在搜索同一局域网内开放发现的房间…");
-        runTask(MainActivity::scanNetwork, rooms -> {
-            if (rooms.isEmpty()) {
-                progress.setText("未找到房间。确认双方在同一 Wi-Fi，或扫描电脑上的二维码。");
-                return;
+        handler.removeCallbacks(discoveryTick);
+        if (!foreground || discovering) {
+            return;
+        }
+        discovering = true;
+        if (nearbyRooms.isEmpty()) {
+            nearbyButton.setText("扫描附近房间…");
+        }
+        discoveryWorker.execute(() -> {
+            Map<String, String> found;
+            try {
+                found = scanNetwork();
+            } catch (Exception error) {
+                found = new LinkedHashMap<>();
             }
-            progress.setText("找到 " + rooms.size() + " 个房间。");
-            List<String> links = new ArrayList<>(rooms.keySet());
-            CharSequence[] names = new CharSequence[links.size()];
-            for (int index = 0; index < names.length; index++) {
-                names[index] = rooms.get(links.get(index)) + " · " + Uri.parse(links.get(index)).getHost();
-            }
-            new AlertDialog.Builder(this).setTitle("局域网房间").setItems(names, (dialog, index) ->
-                load(links.get(index))).setNegativeButton("取消", null).show();
+            Map<String, String> result = found;
+            runOnUiThread(() -> {
+                discovering = false;
+                if (foreground && !isDestroyed()) {
+                    nearbyRooms = result;
+                    nearbyButton.setText("附近房间 · " + result.size());
+                    handler.postDelayed(discoveryTick, 5500);
+                }
+            });
         });
+    }
+
+    private void showNearbyRooms() {
+        if (nearbyRooms.isEmpty()) {
+            discover();
+            Toast.makeText(this, "正在自动搜索。请确认房主开启局域网发现。", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<String> links = new ArrayList<>(nearbyRooms.keySet());
+        CharSequence[] names = new CharSequence[links.size()];
+        for (int index = 0; index < names.length; index++) {
+            String link = links.get(index);
+            Uri uri = Uri.parse(link);
+            names[index] = nearbyRooms.get(link) + " · " + uri.getHost() + ":" + uri.getPort();
+        }
+        new AlertDialog.Builder(this).setTitle("附近的房间").setItems(names, (dialog, index) ->
+            load(links.get(index))).setNegativeButton("取消", null).show();
     }
 
     static Map<String, String> scanNetwork() throws Exception {
         int port = 37654;
         byte[] query = "BlockLink/1 discover".getBytes(StandardCharsets.US_ASCII);
         Map<String, String> rooms = new LinkedHashMap<>();
+        Set<String> seen = new LinkedHashSet<>();
         Set<InetAddress> destinations = new LinkedHashSet<>();
         destinations.add(InetAddress.getByName("255.255.255.255"));
         Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
@@ -349,9 +428,11 @@ public final class MainActivity extends Activity {
                     }
                     String token = data.getString("token");
                     int sharePort = data.getInt("port");
-                    if (token.matches("[0-9a-f]{32}") && sharePort >= 1 && sharePort <= 65535) {
+                    String name = data.getString("name");
+                    if (token.matches("[0-9a-f]{32}") && sharePort >= 1 && sharePort <= 65535 && seen.add(token)) {
                         String hostname = reply.getAddress().getHostAddress();
-                        rooms.put("http://" + hostname + ":" + sharePort + "/r/" + token + "/", data.getString("name"));
+                        rooms.put("http://" + hostname + ":" + sharePort + "/r/" + token + "/",
+                                  name.substring(0, Math.min(100, name.length())));
                     }
                 } catch (SocketTimeoutException ignored) {
                     // Keep receiving until the scan deadline.
@@ -370,15 +451,139 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, DIRECTORY);
     }
 
+    private void refreshInstances() {
+        Uri current = tree;
+        if (current == null) {
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                List<Storage.GameInstance> result = new Storage(this, current).gameInstances();
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && current.equals(tree)) {
+                        instances = result;
+                        instanceButton.setText("游戏版本 · " + result.size());
+                        if (instance == null && result.size() == 1) {
+                            selectInstance(result.get(0));
+                        }
+                        updateButtons();
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && current.equals(tree)) {
+                        instances = new ArrayList<>();
+                        instanceButton.setText("游戏版本");
+                        updateButtons();
+                    }
+                });
+            }
+        });
+    }
+
+    private void chooseInstance() {
+        List<Storage.GameInstance> choices = instances;
+        CharSequence[] names = new CharSequence[choices.size()];
+        for (int index = 0; index < choices.size(); index++) {
+            names[index] = choices.get(index).label;
+        }
+        new AlertDialog.Builder(this).setTitle("已安装的游戏版本")
+            .setItems(names, (dialog, index) -> selectInstance(choices.get(index)))
+            .setNegativeButton("取消", null).show();
+    }
+
+    private void selectInstance(Storage.GameInstance chosen) {
+        instance = chosen.uri;
+        targetInfo.setText("当前实例 · " + chosen.label.substring(0, chosen.label.lastIndexOf(" · ")));
+        preferences.edit().putString("instance", instance.toString())
+            .putString("tree_name", targetInfo.getText().toString()).apply();
+        refreshModScan();
+    }
+
+    private void refreshModScan() {
+        if (busy) {
+            return;
+        }
+        int generation = ++modScanGeneration;
+        modScan = null;
+        updateButtons();
+        if (tree == null) {
+            modStatus.setText("选择游戏版本后，自动扫描已安装的 Mod。");
+            return;
+        }
+        modStatus.setText("正在扫描本地 Mod…");
+        Room current = room;
+        Storage storage = new Storage(this, tree, instance);
+        worker.execute(() -> {
+            try {
+                Storage.ModScan result = storage.scan(current);
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && generation == modScanGeneration) {
+                        modScan = result;
+                        modStatus.setText(current == null ? "当前版本已安装 " + result.extras.size() + " 个 Mod。" :
+                            "已匹配 " + (current.mods.size() - result.missing.size() - result.conflicts.size()) +
+                            " · 缺少 " + result.missing.size() + " · 冲突 " + result.conflicts.size() +
+                            " · 额外 " + result.extras.size());
+                        updateButtons();
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && generation == modScanGeneration) {
+                        modStatus.setText("无法扫描 Mod，请重新选择游戏目录。");
+                    }
+                });
+            }
+        });
+    }
+
+    private void showModDetails() {
+        if (modScan == null) {
+            return;
+        }
+        List<String> lines = new ArrayList<>();
+        for (Room.Mod mod : modScan.missing) {
+            lines.add("缺少 · " + mod.name);
+        }
+        for (String name : modScan.conflicts) {
+            lines.add("同名冲突 · " + name);
+        }
+        if (room != null) {
+            Set<String> unmatched = new LinkedHashSet<>(modScan.conflicts);
+            for (Room.Mod mod : modScan.missing) {
+                unmatched.add(mod.name);
+            }
+            for (Room.Mod mod : room.mods) {
+                if (!unmatched.contains(mod.name)) {
+                    lines.add("已匹配 · " + mod.name);
+                }
+            }
+        }
+        for (String name : modScan.extras) {
+            lines.add((room == null ? "已安装 · " : "额外 · ") + name);
+        }
+        AlertDialog.Builder details = new AlertDialog.Builder(this).setTitle("Mod 扫描详情");
+        if (lines.isEmpty()) {
+            details.setMessage(room == null ? "当前目录没有安装 Mod。" : "当前目录中的 Mod 与房间清单一致。");
+        } else {
+            details.setItems(lines.toArray(new CharSequence[0]), null);
+        }
+        details.setPositiveButton("关闭", null).show();
+    }
+
     private void confirmSync() {
         new AlertDialog.Builder(this).setTitle("同步 Mod")
             .setMessage("请确认房主可信，且所选文件夹就是启动器当前使用的游戏实例。")
             .setNegativeButton("取消", null)
             .setPositiveButton("开始同步", (dialog, index) -> {
                 Room current = room;
-                Storage storage = new Storage(this, tree);
+                Storage storage = new Storage(this, tree, instance);
                 progress.setText("正在校验本地文件…");
-                runTask(() -> storage.sync(this, current, this::report), progress::setText);
+                runTask(() -> storage.sync(this, current, this::report), status -> {
+                    progress.setText(status);
+                    refreshInstances();
+                    refreshModScan();
+                });
             }).show();
     }
 
@@ -429,8 +634,14 @@ public final class MainActivity extends Activity {
                 return name;
             }, name -> {
                 tree = selected;
+                instance = null;
+                instances = new ArrayList<>();
+                instanceButton.setText("游戏版本");
                 targetInfo.setText("已授权 · " + name);
-                preferences.edit().putString("tree", selected.toString()).putString("tree_name", targetInfo.getText().toString()).apply();
+                preferences.edit().putString("tree", selected.toString()).remove("instance")
+                    .putString("tree_name", targetInfo.getText().toString()).apply();
+                refreshInstances();
+                refreshModScan();
             });
         } else if (request == ZIP && data.getData() != null && room != null) {
             Uri target = data.getData();
@@ -441,6 +652,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacks(discoveryTick);
+        discoveryWorker.shutdown();
         worker.shutdown();
         super.onDestroy();
     }

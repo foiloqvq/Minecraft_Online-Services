@@ -1,11 +1,12 @@
 param(
-    [string] $SdkCache = (Join-Path $env:TEMP 'blocklink-build')
+    [string] $SdkCache = (Join-Path $env:TEMP 'blocklink-build'),
+    [string] $OutputDirectory = (Join-Path $PSScriptRoot 'release')
 )
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $stage = Join-Path $SdkCache 'package'
-$release = Join-Path $root 'release'
+$release = [System.IO.Path]::GetFullPath($OutputDirectory)
 $platform = Join-Path $SdkCache 'platform\android-35\android.jar'
 $tools = Join-Path $SdkCache 'build-tools\android-15'
 $zxing = Join-Path $SdkCache 'zxing.jar'

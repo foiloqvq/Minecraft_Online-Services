@@ -14,6 +14,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -45,14 +47,36 @@ final class Storage {
 
     private final ContentResolver resolver;
     private final Uri tree;
+    private final Uri instance;
+
+    static final class GameInstance {
+        final String label;
+        final Uri uri;
+
+        GameInstance(String label, Uri uri) {
+            this.label = label;
+            this.uri = uri;
+        }
+    }
+
+    static final class ModScan {
+        final List<Room.Mod> missing = new ArrayList<>();
+        final List<String> conflicts = new ArrayList<>();
+        final List<String> extras = new ArrayList<>();
+    }
 
     Storage(Context context, Uri tree) {
+        this(context, tree, null);
+    }
+
+    Storage(Context context, Uri tree, Uri instance) {
         resolver = context.getContentResolver();
         this.tree = tree;
+        this.instance = instance;
     }
 
     Entry root() throws Exception {
-        Uri document = document(DocumentsContract.getTreeDocumentId(tree));
+        Uri document = instance != null ? instance : document(DocumentsContract.getTreeDocumentId(tree));
         try (Cursor row = resolver.query(document, COLUMNS, null, null, null)) {
             if (row == null || !row.moveToFirst()) {
                 throw new IOException("无法访问所选文件夹，请重新授权。");
@@ -83,7 +107,57 @@ final class Storage {
         return files;
     }
 
-    private Uri modFolder() throws Exception {
+    List<GameInstance> gameInstances() throws Exception {
+        Entry chosen = root();
+        List<Entry> roots = new ArrayList<>();
+        roots.add(chosen);
+        Map<String, Entry> nearby = entries(chosen.uri);
+        Entry dotMinecraft = nearby.get(".minecraft");
+        if (dotMinecraft != null && dotMinecraft.directory) {
+            roots.add(dotMinecraft);
+        }
+        List<GameInstance> found = new ArrayList<>();
+        for (Entry base : roots) {
+            Map<String, Entry> baseFiles = entries(base.uri);
+            Entry versions = baseFiles.get("versions");
+            if (versions == null || !versions.directory) {
+                continue;
+            }
+            int sharedCount = modCount(baseFiles);
+            for (Entry version : entries(versions.uri).values()) {
+                if (!version.directory) {
+                    continue;
+                }
+                Map<String, Entry> files = entries(version.uri);
+                if (!files.containsKey(Room.key(version.name + ".json"))) {
+                    continue;
+                }
+                boolean isolated = files.containsKey("mods") || files.containsKey("saves") ||
+                    files.containsKey("options.txt") || files.containsKey("config") || files.containsKey("logs");
+                int count = isolated ? modCount(files) : sharedCount;
+                found.add(new GameInstance(version.name + (isolated ? " · 版本目录" : " · 共用目录") + " · " + count + " 个 Mod",
+                    isolated ? version.uri : base.uri));
+            }
+        }
+        found.sort(Comparator.comparing(item -> item.label, String.CASE_INSENSITIVE_ORDER));
+        return found;
+    }
+
+    private int modCount(Map<String, Entry> folder) throws Exception {
+        Entry mods = folder.get("mods");
+        if (mods == null || !mods.directory) {
+            return 0;
+        }
+        int count = 0;
+        for (Map.Entry<String, Entry> file : entries(mods.uri).entrySet()) {
+            if (file.getKey().endsWith(".jar") && !file.getValue().directory) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private Uri modFolder(boolean create) throws Exception {
         Entry folder = root();
         if (folder.name.equalsIgnoreCase("mods")) {
             return folder.uri;
@@ -95,6 +169,9 @@ final class Storage {
         if (mods != null) {
             return mods.uri;
         }
+        if (!create) {
+            return null;
+        }
         Uri created = DocumentsContract.createDocument(resolver, folder.uri, Document.MIME_TYPE_DIR, "mods");
         if (created == null) {
             throw new IOException("无法创建 mods 文件夹。");
@@ -102,34 +179,46 @@ final class Storage {
         return created;
     }
 
-    String sync(Context context, Room room, Consumer<String> update) throws Exception {
-        if (room.mods.isEmpty()) {
-            return "该房间没有共享 Mod。";
-        }
-        Uri folder = modFolder();
-        Map<String, Entry> existing = entries(folder);
-        List<Room.Mod> missing = new ArrayList<>();
-        List<String> conflicts = new ArrayList<>();
+    ModScan scan(Room room) throws Exception {
+        return compare(room, modFolder(false));
+    }
+
+    private ModScan compare(Room room, Uri folder) throws Exception {
+        Map<String, Entry> existing = folder == null ? Collections.emptyMap() : entries(folder);
+        ModScan result = new ModScan();
         Set<String> expected = new HashSet<>();
-        for (Room.Mod mod : room.mods) {
+        List<Room.Mod> required = room == null ? Collections.emptyList() : room.mods;
+        for (Room.Mod mod : required) {
             String key = Room.key(mod.name);
             expected.add(key);
             Entry file = existing.get(key);
             if (file == null) {
-                missing.add(mod);
+                result.missing.add(mod);
             } else if (file.directory || (file.size >= 0 && file.size != mod.size) || !mod.sha.equals(checksum(file.uri))) {
-                conflicts.add(mod.name);
+                result.conflicts.add(mod.name);
             }
         }
+        for (Map.Entry<String, Entry> item : existing.entrySet()) {
+            if (!expected.contains(item.getKey()) && !item.getValue().directory && item.getKey().endsWith(".jar")) {
+                result.extras.add(item.getValue().name);
+            }
+        }
+        result.extras.sort(String.CASE_INSENSITIVE_ORDER);
+        return result;
+    }
+
+    String sync(Context context, Room room, Consumer<String> update) throws Exception {
+        if (room.mods.isEmpty()) {
+            return "该房间没有共享 Mod。";
+        }
+        Uri folder = modFolder(true);
+        ModScan result = compare(room, folder);
+        List<Room.Mod> missing = result.missing;
+        List<String> conflicts = result.conflicts;
+        List<String> extras = result.extras;
         if (!conflicts.isEmpty()) {
             throw new IOException("同名 Mod 的内容不同。请在启动器中检查，或为房间选一个新实例。\n" +
                                   TextUtils.join("\n", conflicts.subList(0, Math.min(20, conflicts.size()))));
-        }
-        List<String> extras = new ArrayList<>();
-        for (Map.Entry<String, Entry> item : existing.entrySet()) {
-            if (!expected.contains(item.getKey()) && !item.getValue().directory && item.getKey().endsWith(".jar")) {
-                extras.add(item.getValue().name);
-            }
         }
 
         File staging = new File(context.getCacheDir(), "sync-" + UUID.randomUUID());
@@ -161,12 +250,12 @@ final class Storage {
                 staging.delete();
             }
         }
-        String result = "同步完成，新增 " + missing.size() + " 个 Mod。";
+        String status = "同步完成，新增 " + missing.size() + " 个 Mod。";
         if (!extras.isEmpty()) {
-            result += "\n已保留 " + extras.size() + " 个本地 Mod。若游戏提示不兼容，请检查：\n" +
+            status += "\n已保留 " + extras.size() + " 个本地 Mod。若游戏提示不兼容，请检查：\n" +
                       TextUtils.join("\n", extras.subList(0, Math.min(12, extras.size())));
         }
-        return result;
+        return status;
     }
 
     private static Set<String> missingKeys(List<Room.Mod> missing) {

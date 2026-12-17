@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -304,26 +305,33 @@ document.getElementById('copy').addEventListener('click', (event) => {{
 </main></body></html>""".encode()
 
 
-def discover():
+@lru_cache(maxsize=1)
+def broadcast_targets(_minute):
+    targets = {"255.255.255.255", "127.0.0.1"}
+    if os.name == "nt":
+        import subprocess
+        command = ("Get-NetIPAddress -AddressFamily IPv4 | "
+                   "ForEach-Object { \"$($_.IPAddress)/$($_.PrefixLength)\" }")
+        try:
+            output = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", command],
+                                             creationflags=subprocess.CREATE_NO_WINDOW, timeout=4)
+            for line in output.decode("ascii", errors="ignore").splitlines():
+                network = ipaddress.ip_interface(line.strip()).network
+                if network.prefixlen < 31:
+                    targets.add(str(network.broadcast_address))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return targets
+
+
+def discover(refresh_interfaces=False):
+    if refresh_interfaces:
+        broadcast_targets.cache_clear()
     rooms = {}
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         sock.settimeout(0.2)
-        targets = {"255.255.255.255", "127.0.0.1"}
-        if os.name == "nt":
-            import subprocess
-            command = ("Get-NetIPAddress -AddressFamily IPv4 | "
-                       "ForEach-Object { \"$($_.IPAddress)/$($_.PrefixLength)\" }")
-            try:
-                output = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", command],
-                                                 creationflags=subprocess.CREATE_NO_WINDOW, timeout=4)
-                for line in output.decode("ascii", errors="ignore").splitlines():
-                    network = ipaddress.ip_interface(line.strip()).network
-                    if network.prefixlen < 31:
-                        targets.add(str(network.broadcast_address))
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass
-        for target in targets:
+        for target in broadcast_targets(int(time.monotonic() // 60)):
             try:
                 sock.sendto(DISCOVERY_QUERY, (target, DISCOVERY_PORT))
             except OSError:
@@ -337,10 +345,12 @@ def discover():
                     port = int(item["port"])
                     if 1 <= port <= 65535:
                         url = f"http://{address[0]}:{port}/r/{item['token']}/"
-                        rooms[url] = str(item["name"])[:100]
+                        previous = rooms.get(item["token"])
+                        if previous is None or url < previous[0]:
+                            rooms[item["token"]] = url, str(item["name"])[:100]
             except (socket.timeout, ValueError, KeyError, TypeError):
                 continue
-    return rooms
+    return dict(sorted(rooms.values(), key=lambda entry: (entry[1].casefold(), entry[0])))
 
 
 def get_room(url):
@@ -371,20 +381,32 @@ def get_room(url):
     return manifest
 
 
-def sync_mods(room, target, update):
+def scan_mods(room, target):
+    if not target.parent.is_dir():
+        raise ValueError("所选游戏目录不存在。")
     if target.is_symlink():
         raise ValueError("请选择实际的 Mod 目录。")
+    if target.exists() and not target.is_dir():
+        raise ValueError("所选游戏目录下的 mods 是文件。")
     current = mod_files(target)
+    if room is None:
+        return [], [], [file.name for file in current.values()]
     expected = {spec["name"].casefold() for spec in room["mods"]}
     extras = [file.name for key, file in current.items() if key not in expected]
     missing = []
     conflicts = []
     for spec in room["mods"]:
         file = current.get(spec["name"].casefold())
-        if file is None and not (target / spec["name"]).exists():
+        candidate = target / spec["name"]
+        if file is None and not candidate.exists() and not candidate.is_symlink():
             missing.append(spec)
         elif file is None or file.stat().st_size != spec["size"] or digest(file) != spec["sha256"]:
             conflicts.append(spec["name"])
+    return missing, conflicts, extras
+
+
+def sync_mods(room, target, update):
+    missing, conflicts, extras = scan_mods(room, target)
     if conflicts:
         raise ValueError("以下同名文件内容不同，请检查所选实例或手动处理后重试。\n" + "\n".join(conflicts))
     if not missing:

@@ -16,7 +16,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import qrcode
 
-from blocklink import APP, AUTHOR, DATA, RoomShare, digest, discover, get_room, json_read, json_write, local_ips, mod_files, sync_mods
+from blocklink import APP, AUTHOR, DATA, RoomShare, digest, discover, get_room, json_read, json_write, local_ips, mod_files, scan_mods, sync_mods
 from server import LOADERS, MinecraftServer, VERSION
 
 
@@ -29,7 +29,7 @@ ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 ICON = ASSETS / ("favicon.ico" if getattr(sys, "frozen", False) else "docs/favicon.ico")
 MARK = ASSETS / ("desktop-mark.png" if getattr(sys, "frozen", False) else "assets/desktop-mark.png")
 RELEASES = "https://github.com/foiloqvq/Minecraft_Online-Services/releases"
-DESKTOP_VERSION = "1.2.0"
+DESKTOP_VERSION = "1.3.0"
 
 
 def create_desktop_shortcut(executable, icon, arguments=""):
@@ -68,6 +68,30 @@ def create_room_path(version, loader):
 
 def selected_mods(path):
     return path if path.name.casefold() == "mods" else path / "mods"
+
+
+def find_instances(roots):
+    def installed_count(directory):
+        mods = directory / "mods"
+        return sum(file.is_file() and file.suffix.lower() == ".jar" for file in mods.iterdir()) if mods.is_dir() else 0
+
+    bases = set()
+    for root in roots:
+        for candidate in (root, root / ".minecraft", root.parent, root.parent.parent):
+            if (candidate / "versions").is_dir():
+                bases.add(candidate.resolve())
+    found = {}
+    for base in sorted(bases):
+        common_count = installed_count(base)
+        for instance in sorted((base / "versions").iterdir()):
+            if not instance.is_dir() or not (instance / (instance.name + ".json")).is_file():
+                continue
+            isolated = any((instance / marker).exists() for marker in ("mods", "saves", "options.txt", "config", "logs"))
+            directory = instance if isolated else base
+            mode = "版本目录" if isolated else "共用目录"
+            count = installed_count(instance) if isolated else common_count
+            found[f"{instance.name} · {mode} · {count} 个 Mod · {directory}"] = directory
+    return found
 
 
 def mod_environment(file):
@@ -118,6 +142,10 @@ class Desktop:
         settings = json_read(SETTINGS, {})
         self.settings = settings
         self.rooms = {}
+        self.room_choices = []
+        self.room_poll = self.mod_poll = None
+        self.scanning_rooms = self.scanning_mods = False
+        self.mod_result = None
         self.room = self.share = self.server = None
         self.host_busy = self.join_busy = False
         self.close_pending = False
@@ -214,6 +242,13 @@ class Desktop:
         self.page_title.set(title)
         self.page_description.set(description)
         button.state(["selected"])
+        if page is self.join_tab:
+            self.scan_network()
+            self.scan_instances()
+            self.schedule_mod_scan()
+        elif self.room_poll:
+            self.root.after_cancel(self.room_poll)
+            self.room_poll = None
 
     def make_log(self):
         panel = ttk.Frame(self.log_tab, style="Card.TFrame", padding=8)
@@ -447,10 +482,12 @@ class Desktop:
     def make_join(self):
         self.in_url = tk.StringVar()
         self.in_mc = tk.StringVar()
-        self.in_info = tk.StringVar(value="粘贴房主的邀请链接，或搜索局域网房间。")
+        self.in_info = tk.StringVar(value="可选择附近房间，也可粘贴房主的邀请链接。")
+        self.discovery_status = tk.StringVar(value="附近的房间")
         self.in_path = self.variable("join_path", "")
         self.in_progress = tk.StringVar()
-        room = ttk.Frame(self.join_tab, style="Card.TFrame", padding=(16, 12))
+        self.mod_status = tk.StringVar(value="选择游戏版本后，自动扫描已安装的 Mod。")
+        room = ttk.Frame(self.join_tab, style="Card.TFrame", padding=(16, 9))
         room.pack(fill="x")
         ttk.Label(room, text="房间邀请", style="Heading.Card.TLabel").pack(anchor="w")
         ttk.Label(room, text="房主的邀请链接", style="Muted.Card.TLabel").pack(anchor="w", pady=(6, 3))
@@ -459,34 +496,42 @@ class Desktop:
         ttk.Entry(invitation, textvariable=self.in_url).pack(side="left", expand=True, fill="x")
         ttk.Button(invitation, text="读取邀请", style="Primary.TButton",
                    command=lambda: self.load_invite(self.in_url.get())).pack(side="left", padx=(8, 0))
-        ttk.Button(invitation, text="搜索局域网", command=self.scan_network).pack(side="left", padx=(8, 0))
-        ttk.Label(room, text="发现的局域网房间", style="Muted.Card.TLabel").pack(anchor="w", pady=(7, 3))
-        self.room_list = ttk.Combobox(room, state="readonly")
+        ttk.Button(invitation, text="刷新房间", command=lambda: self.scan_network(manual=True)).pack(side="left", padx=(8, 0))
+        ttk.Label(room, textvariable=self.discovery_status, style="Muted.Card.TLabel").pack(anchor="w", pady=(7, 3))
+        self.room_list = ttk.Combobox(room, state="readonly", postcommand=self.update_room_choices)
         self.room_list.bind("<<ComboboxSelected>>", self.select_room)
         self.room_list.pack(fill="x")
         self.status_label(room, self.in_info, 660).pack(anchor="w", fill="x", pady=(6, 0))
         self.copy_field(room, self.in_mc, "游戏地址")
 
-        game = ttk.Frame(self.join_tab, style="Card.TFrame", padding=(16, 12))
-        game.pack(fill="x", pady=(10, 0))
+        game = ttk.Frame(self.join_tab, style="Card.TFrame", padding=(16, 9))
+        game.pack(fill="x", pady=(8, 0))
         ttk.Label(game, text="PCL 游戏实例", style="Heading.Card.TLabel").pack(anchor="w")
         ttk.Label(game, text="同步目标目录", style="Muted.Card.TLabel").pack(anchor="w", pady=(6, 3))
         path_frame = ttk.Frame(game, style="Card.TFrame")
         path_frame.pack(fill="x")
         ttk.Entry(path_frame, textvariable=self.in_path).pack(side="left", expand=True, fill="x")
         ttk.Button(path_frame, text="选择游戏目录", command=self.pick_join).pack(side="left", padx=(8, 0))
-        ttk.Button(path_frame, text="扫描实例", command=self.scan_instances).pack(side="left", padx=(8, 0))
+        ttk.Button(path_frame, text="添加启动器目录", command=self.pick_instance_root).pack(side="left", padx=(8, 0))
         ttk.Label(game, text="扫描到的游戏实例", style="Muted.Card.TLabel").pack(anchor="w", pady=(6, 3))
         self.instance_list = ttk.Combobox(game, state="readonly")
         self.instance_list.bind("<<ComboboxSelected>>", self.select_instance)
         self.instance_list.pack(fill="x")
         self.instances = []
-        ttk.Label(game, text="开启版本隔离时，选择 PCL「版本设置 → 游戏文件夹」打开的目录。",
-                  style="Muted.Card.TLabel", wraplength=600).pack(anchor="w", pady=(5, 7))
+        ttk.Label(game, textvariable=self.mod_status, style="Status.Card.TLabel",
+                  wraplength=650).pack(anchor="w", pady=(5, 5))
         actions = ttk.Frame(game, style="Card.TFrame")
         actions.pack(fill="x")
-        ttk.Button(actions, text="同步缺少的 Mod", style="Primary.TButton", command=self.join_sync).pack(side="left")
-        self.status_label(actions, self.in_progress, 455).pack(side="left", fill="both", expand=True, padx=(9, 0))
+        self.sync_button = ttk.Button(actions, text="同步缺少的 Mod", style="Primary.TButton",
+                                      state="disabled", command=self.join_sync)
+        self.sync_button.pack(side="left")
+        self.mod_details = ttk.Button(actions, text="扫描详情", state="disabled", command=self.show_mod_details)
+        self.mod_details.pack(side="left", padx=(8, 0))
+        ttk.Button(actions, text="重扫 Mod", command=self.schedule_mod_scan).pack(side="left", padx=(8, 0))
+        self.status_label(actions, self.in_progress, 340).pack(side="left", fill="both", expand=True, padx=(9, 0))
+        self.in_path.trace_add("write", lambda *_: self.schedule_mod_scan())
+        self.instance_roots = [Path(path) for path in self.settings.get("instance_roots", [])]
+        self.scanning_instances = False
 
     def copy_field(self, parent, variable, title):
         ttk.Label(parent, text=title, style="Muted.Card.TLabel").pack(anchor="w", pady=(9, 3))
@@ -753,6 +798,7 @@ class Desktop:
         self.in_mc.set("")
         self.in_progress.set("")
         self.join_busy = True
+        self.schedule_mod_scan()
         self.in_info.set("正在读取邀请…")
         self.run_job(lambda: get_room(url), self.invite_loaded, self.in_info.set, self.join_done)
 
@@ -764,56 +810,167 @@ class Desktop:
 
     def join_done(self):
         self.join_busy = False
+        self.schedule_mod_scan()
 
-    def scan_network(self):
-        if not self.join_busy:
-            self.join_busy = True
-            self.in_info.set("正在搜索局域网房间…")
-            self.run_job(discover, self.list_rooms, self.in_info.set, self.join_done)
+    def scan_network(self, manual=False):
+        if self.room_poll:
+            self.root.after_cancel(self.room_poll)
+            self.room_poll = None
+        if self.scanning_rooms or self.active_page is not self.join_tab:
+            return
+        self.scanning_rooms = True
+        if manual or self.discovery_status.get() == "附近的房间":
+            self.discovery_status.set("正在自动搜索附近的房间…" if not manual else "正在刷新附近的房间…")
+        self.run_job(lambda: discover(refresh_interfaces=manual), self.list_rooms,
+                     lambda _: self.discovery_status.set("暂时无法扫描局域网，稍后自动重试。"), self.room_scan_done)
+
+    def room_scan_done(self):
+        self.scanning_rooms = False
+        if self.active_page is self.join_tab:
+            self.room_poll = self.root.after(5500, self.scan_network)
 
     def list_rooms(self, rooms):
         self.rooms = rooms
-        self.room_list.configure(values=[f"{name}   ·   {url.split('/')[2]}" for url, name in rooms.items()])
-        self.room_list.set("")
-        self.in_info.set(f"找到 {len(rooms)} 个房间，请从列表选择。" if rooms else "同网未发现房间，可粘贴房主邀请。")
+        self.discovery_status.set(f"附近的房间 · {len(rooms)} 个 · 自动刷新" if rooms
+                                  else "同网暂无开放发现的房间 · 自动重试")
+
+    def update_room_choices(self):
+        self.room_choices = list(self.rooms)
+        labels = [f"{name}   ·   {url.split('/')[2]}" for url, name in self.rooms.items()]
+        self.room_list.configure(values=labels)
+        selection = self.in_url.get().strip()
+        if selection in self.room_choices:
+            self.room_list.current(self.room_choices.index(selection))
+        else:
+            self.room_list.set("")
 
     def select_room(self, _):
         index = self.room_list.current()
-        if index >= 0:
-            url = list(self.rooms)[index]
+        if not self.join_busy and 0 <= index < len(self.room_choices):
+            url = self.room_choices[index]
             self.in_url.set(url)
             self.load_invite(url)
+
+    def schedule_mod_scan(self):
+        self.mod_result = None
+        self.mod_details.state(["disabled"])
+        self.sync_button.state(["disabled"])
+        if self.mod_poll:
+            self.root.after_cancel(self.mod_poll)
+            self.mod_poll = None
+        if self.in_path.get().strip():
+            self.mod_status.set("正在扫描本地 Mod…")
+            self.mod_poll = self.root.after(300, self.refresh_mod_scan)
+        else:
+            self.mod_status.set("选择游戏版本后，自动扫描已安装的 Mod。")
+
+    def refresh_mod_scan(self):
+        self.mod_poll = None
+        target = self.in_path.get().strip()
+        if self.join_busy or self.scanning_mods or not target:
+            return
+        room = self.room
+        self.scanning_mods = True
+
+        def complete(result=None, error=None):
+            self.scanning_mods = False
+            if self.room is not room or self.in_path.get().strip() != target:
+                self.schedule_mod_scan()
+                return
+            if error:
+                self.mod_status.set(f"扫描失败 · {error}")
+                return
+            self.mod_result = result
+            missing, conflicts, extra = result
+            if room:
+                matched = len(room["mods"]) - len(missing) - len(conflicts)
+                self.mod_status.set(f"Mod 扫描   已匹配 {matched}   ·   缺少 {len(missing)}   ·   冲突 {len(conflicts)}   ·   额外 {len(extra)}")
+            else:
+                self.mod_status.set(f"当前版本已安装 {len(extra)} 个 Mod。")
+            self.mod_details.state(["!disabled"])
+            if missing and not conflicts:
+                self.sync_button.state(["!disabled"])
+
+        self.run_job(lambda: scan_mods(room, selected_mods(Path(target))), complete,
+                     lambda detail: complete(error=detail))
+
+    def show_mod_details(self):
+        if not self.mod_result:
+            return
+        missing, conflicts, extras = self.mod_result
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Mod 扫描详情")
+        dialog.transient(self.root)
+        dialog.configure(background=CARD)
+        dialog.geometry("510x420")
+        listing = tk.Text(dialog, bg=FIELD, fg=TEXT, relief="flat", wrap="word",
+                          font=(FONT, 10), padx=12, pady=12)
+        scrollbar = ttk.Scrollbar(dialog, command=listing.yview)
+        scrollbar.pack(side="right", fill="y")
+        listing.configure(yscrollcommand=scrollbar.set)
+        listing.pack(fill="both", expand=True, padx=8, pady=8)
+        missing_names = [item["name"] for item in missing]
+        needed = set(missing_names) | set(conflicts)
+        matched = [item["name"] for item in self.room["mods"] if item["name"] not in needed] if self.room else []
+        sections = (("缺少", missing_names), ("同名冲突", conflicts), ("已匹配", matched),
+                    ("额外" if self.room else "已安装", extras))
+        for label, names in sections:
+            if names:
+                listing.insert("end", f"{label} {len(names)} 个\n" + "\n".join(names) + "\n\n")
+        if listing.index("end-1c") == "1.0":
+            listing.insert("end", "当前目录中的 Mod 与房间清单一致。" if self.room else "当前目录没有安装 Mod。")
+        listing.configure(state="disabled")
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        self.root.after_idle(self.dark_caption, dialog)
 
     def pick_join(self):
         value = filedialog.askdirectory(title="选择 PCL 当前版本的游戏文件夹，或它的 mods 文件夹")
         if value:
             self.in_path.set(value)
 
-    def scan_instances(self):
+    def pick_instance_root(self):
         start = filedialog.askdirectory(title="选择 PCL 所在目录或 Minecraft 游戏目录",
                                         initialdir=self.in_path.get() or Path.home())
-        if not start:
+        if start:
+            added = Path(start)
+            if added not in self.instance_roots:
+                self.instance_roots.append(added)
+                self.settings["instance_roots"] = [str(path) for path in self.instance_roots]
+                json_write(SETTINGS, self.settings)
+            self.scan_instances()
+
+    def scan_instances(self):
+        if self.scanning_instances:
             return
-        try:
-            base = Path(start)
-            nearby = [base, base / ".minecraft", Path(os.environ.get("APPDATA", Path.home())) / ".minecraft"]
-            nearby += [child for child in base.iterdir() if child.is_dir() and (child / "versions").is_dir()]
-            found = {}
-            for path in nearby:
-                versions = path / "versions"
-                if versions.is_dir() or (path / "mods").is_dir() or path.suffix == ".minecraft":
-                    found[path.resolve()] = f"主目录（未隔离） · {path}"
-                if versions.is_dir():
-                    for instance in sorted(versions.iterdir()):
-                        if instance.is_dir() and (instance / (instance.name + ".json")).exists():
-                            found[instance.resolve()] = f"{instance.name}（版本隔离） · {instance}"
-            self.instances = list(found)
-            self.instance_list.configure(values=list(found.values()))
+        self.scanning_instances = True
+        exe_dir = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+        roots = [Path(os.environ.get("APPDATA", Path.home())) / ".minecraft", Path.cwd(),
+                 exe_dir, Path.home(), Path.home() / "Desktop", Path.home() / "Downloads", *self.instance_roots]
+        if self.in_path.get().strip():
+            roots.append(Path(self.in_path.get().strip()))
+        requested = tuple(self.instance_roots)
+
+        def finish():
+            self.scanning_instances = False
+            if requested != tuple(self.instance_roots):
+                self.scan_instances()
+
+        self.run_job(lambda: find_instances(roots), self.show_instances, self.in_progress.set,
+                     finish)
+
+    def show_instances(self, found):
+        selection = self.instance_list.get()
+        self.instances = list(found.values())
+        self.instance_list.configure(values=list(found))
+        if selection not in found:
             self.instance_list.set("")
-            self.in_progress.set(f"找到 {len(found)} 个游戏目录，请按 PCL 的隔离设置选择。" if found
-                                 else "没有检测到版本目录，可以直接选择游戏实例文件夹。")
-        except OSError as error:
-            self.in_progress.set(str(error))
+        if len(found) == 1 and not self.in_path.get().strip():
+            self.instance_list.current(0)
+            self.in_path.set(str(self.instances[0]))
+        if not found:
+            self.in_progress.set("未找到版本 · 可添加 PCL 目录")
+        elif self.in_progress.get().startswith("未找到版本"):
+            self.in_progress.set("")
 
     def select_instance(self, _):
         index = self.instance_list.current()
@@ -833,6 +990,7 @@ class Desktop:
         if not messagebox.askokcancel(APP, f"仅从可信房主接收 Mod。确认同步到以下目录？\n{selected_mods(path)}"):
             return
         self.join_busy = True
+        self.sync_button.state(["disabled"])
         self.settings["join_path"] = str(path)
         json_write(SETTINGS, self.settings)
         self.in_progress.set("正在扫描本地 Mod…")
@@ -848,6 +1006,7 @@ class Desktop:
     def sync_done(self, result):
         count, extras = result
         self.in_progress.set(f"同步完成，新增 {count} 个 Mod。")
+        self.scan_instances()
         if extras:
             messagebox.showinfo(APP, f"以下 {len(extras)} 个本地 Mod 已保留，若游戏提示不兼容，请检查。\n" +
                                 "\n".join(extras[:25]))
