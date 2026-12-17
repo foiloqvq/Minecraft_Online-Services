@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="方块联机让 Windows 和 Android 加入同一个 Minecraft Java 服务器。电脑开房，手机扫码加入，缺少的 Mod 一键同步。">
+  <meta name="theme-color" content="#f4f6ed">
+  <title>方块联机 · Minecraft Java 联机和 Mod 同步</title>
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="./"><span class="cube" aria-hidden="true"></span>方块联机</a>
+      <nav aria-label="主导航">
+        <a href="#guide">联机步骤</a>
+        <a class="repo" href="https://github.com/foiloqvq/Minecraft_Online-Services">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero" aria-labelledby="title">
+      <div class="hero-copy">
+        <p class="edition">MINECRAFT JAVA</p>
+        <h1 id="title">电脑开房，<br>手机一起玩<span>。</span></h1>
+        <p class="lead">在同一局域网联机。电脑启动服务器，手机扫码加入。缺少的 Mod 可以直接从房主同步。</p>
+        <div class="downloads">
+          <a class="button primary" href="https://github.com/foiloqvq/Minecraft_Online-Services/releases/latest/download/BlockLink.exe">下载 Windows 版 <span aria-hidden="true">↓</span></a>
+          <a class="button secondary" href="https://github.com/foiloqvq/Minecraft_Online-Services/releases/latest/download/BlockLink-Android.apk">下载 Android 版 <span aria-hidden="true">↓</span></a>
+        </div>
+        <p class="compatible">支持 PCL、Zalith Launcher 2 和 FCL</p>
+      </div>
+
+      <section class="room" aria-labelledby="join-title">
+        <div class="room-grid" aria-hidden="true"></div>
+        <div class="room-content">
+          <span class="cube room-cube" aria-hidden="true"></span>
+          <h2 id="join-title">收到房间邀请？</h2>
+          <p>在房主所在局域网打开邀请，查看游戏地址和共享的 Mod。</p>
+          <form id="invite-form">
+            <label for="invite-url">房间邀请链接</label>
+            <input id="invite-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+              spellcheck="false" placeholder="粘贴房主发来的链接" aria-describedby="invite-help" required>
+            <button class="button open-room" type="submit">打开房间 <span aria-hidden="true">↗</span></button>
+            <p id="invite-help" class="form-message" role="status"></p>
+          </form>
+        </div>
+      </section>
+    </section>
+
+    <section class="guide" id="guide" aria-labelledby="guide-title">
+      <h2 id="guide-title">三步进入同一个世界</h2>
+      <ol class="steps">
+        <li>
+          <h3>电脑创建房间</h3>
+          <p>在 Windows 版选择游戏与加载器版本，导入 Mod，点击「一键开服」。</p>
+        </li>
+        <li>
+          <h3>扫码同步 Mod</h3>
+          <p>用手机版扫描邀请。选择当前游戏实例，下载缺少的 Mod。电脑版也可以搜索房间。</p>
+        </li>
+        <li>
+          <h3>从启动器进游戏</h3>
+          <p>安装房间所用的 Minecraft 和加载器版本，在「多人游戏」粘贴游戏地址。</p>
+        </li>
+      </ol>
+      <p class="guide-note">异地玩家需要先接入能互访的虚拟局域网。Android 无法授权游戏目录时，可以导出 Mod 压缩包手动导入。</p>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <p>方块联机 · 开发者 大肥龙</p>
+    <a href="https://github.com/foiloqvq/Minecraft_Online-Services/releases">版本记录 <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>
